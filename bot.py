@@ -3,7 +3,6 @@ import json
 from telethon import TelegramClient, events
 from filter import filter_message
 
-# Загружаем конфиг, если он есть локально
 CONFIG_PATH = "config.json"
 if os.path.exists(CONFIG_PATH):
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -11,14 +10,10 @@ if os.path.exists(CONFIG_PATH):
 else:
     config = {}
 
-# Читаем ключи из переменных окружения Railway
 API_ID = int(os.environ.get("TELEGRAM_API_ID", 0))
 API_HASH = os.environ.get("TELEGRAM_API_HASH", "")
 
-# Имя сессии
 SESSION_NAME = "obukhiv_bot_session"
-
-# Целевой канал для мониторинга (можно задать в Railway как переменную TARGET_CHANNEL)
 TARGET_CHANNEL = os.environ.get("TARGET_CHANNEL", "obukhiv_news_example")
 
 client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
