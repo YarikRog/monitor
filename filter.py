@@ -7,38 +7,16 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 PLACES_PATH = BASE_DIR / "places.csv"
 
-# Общие слова и распространённые топонимы. Для них нужно дополнительное
-# указание на географический контекст, иначе слишком много ложных совпадений.
+# Общие слова и распространённые топонимы: требуют географического контекста.
 AMBIGUOUS_NAMES = {
-    "долина",
-    "стави",
-    "погреби",
-    "круглик",
-    "слобода",
-    "слобідка",
-    "слободка",
-    "старе",
-    "червоне",
-    "залізне",
-    "оріхове",
-    "горохове",
-    "переселення",
-    "лева",
+    "долина", "стави", "погреби", "круглик", "слобода", "слобідка",
+    "слободка", "старе", "червоне", "залізне", "оріхове", "горохове",
+    "переселення", "лева",
 }
 
 GEO_CONTEXT_MARKERS = (
-    "с.",
-    "село",
-    "селище",
-    "місто",
-    "район",
-    "біля",
-    "поблизу",
-    "напрям",
-    "у напрямку",
-    "в напрямку",
-    "в районі",
-    "у районі",
+    "с.", "село", "селище", "місто", "район", "біля", "поблизу",
+    "напрям", "у напрямку", "в напрямку", "в районі", "у районі",
 )
 
 
@@ -46,7 +24,7 @@ def norm(value: str) -> str:
     """Normalize Unicode, apostrophes, case and whitespace for matching."""
     value = unicodedata.normalize("NFKC", value or "").casefold().replace("ё", "е")
     value = value.replace("’", "'").replace("`", "'").replace("ʼ", "'")
-    value = re.sub(r"\\s+", " ", value)
+    value = re.sub(r"\s+", " ", value)
     return value.strip()
 
 
@@ -66,7 +44,7 @@ def load_places():
                 + ", ".join(sorted(required))
             )
 
-        for line_number, row in enumerate(reader, start=2):
+        for row in reader:
             if (row.get("status") or "").strip().casefold() != "include":
                 continue
 
@@ -79,7 +57,7 @@ def load_places():
             for name in names:
                 alias = norm(name)
                 if alias:
-                    items.add((alias, canonical, (row.get("type") or "").strip()))
+                    items.add((alias, canonical))
 
     return tuple(sorted(items, key=lambda item: len(item[0]), reverse=True))
 
@@ -93,18 +71,14 @@ def find_places(message: str, places=None):
     place_entries = load_places() if places is None else places
     found = []
 
-    for alias, canonical, _kind in place_entries:
-        pattern = rf"(?<![\\w]){re.escape(alias)}(?![\\w])"
+    for alias, canonical in place_entries:
+        pattern = rf"(?<![\w]){re.escape(alias)}(?![\w])"
         match = re.search(pattern, text, flags=re.UNICODE)
         if not match:
             continue
 
-        # Avoid treating generic words as locations unless the surrounding
-        # text explicitly signals a place/area/direction.
         if alias in AMBIGUOUS_NAMES:
-            start = max(0, match.start() - 24)
-            end = min(len(text), match.end() + 24)
-            context = text[start:end]
+            context = text[max(0, match.start() - 24):min(len(text), match.end() + 24)]
             if not any(marker in context for marker in GEO_CONTEXT_MARKERS):
                 continue
 
