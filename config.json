@@ -1,0 +1,23 @@
+{
+  "center": {
+    "name": "Обухів",
+    "latitude": 50.1072,
+    "longitude": 30.6258
+  },
+  "radius_km": 30,
+  "distance_rule": "straight_line",
+  "include_statuses": [
+    "include"
+  ],
+  "matching": {
+    "case_insensitive": true,
+    "unicode_normalization": "NFKC",
+    "boundary_aware": true,
+    "note": "Точні фразові збіги за основною назвою та вручну заданими варіантами."
+  },
+  "telegram": {
+    "account_connected": false,
+    "session_configured": false,
+    "channel_sources": []
+  }
+}
