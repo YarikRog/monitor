@@ -70,12 +70,12 @@ def main():
         source_name = getattr(chat, "title", None) or getattr(chat, "username", None)
         source_name = source_name or str(event.chat_id)
 
-        print("\\n" + "=" * 60)
+        print("\n" + "=" * 60)
         print("НАЙДЕНО УПОМИНАНИЕ НАСЕЛЁННОГО ПУНКТА")
         print(f"Населённые пункты: {', '.join(result['places'])}")
         print(f"Источник: {source_name}")
         print(f"ID сообщения: {event.id}")
-        print(f"Текст:\\n{message_text}")
+        print(f"Текст:\n{message_text}")
         print("=" * 60, flush=True)
 
     print(f"Мониторинг запускается. Источников: {len(sources)}")
