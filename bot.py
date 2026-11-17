@@ -3,7 +3,7 @@ import json
 from telethon import TelegramClient, events
 from filter import filter_message
 
-# Загружаем конфиг
+# Загружаем конфиг, если он есть локально
 CONFIG_PATH = "config.json"
 if os.path.exists(CONFIG_PATH):
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -11,18 +11,17 @@ if os.path.exists(CONFIG_PATH):
 else:
     config = {}
 
-# ВНИМАНИЕ: API_ID и API_HASH нужно получить на my.telegram.org
-# На начальном этапе можно указать их через переменные окружения или оставить заглушки для теста
+# Читаем ключи из переменных окружения Railway
 API_ID = int(os.environ.get("TELEGRAM_API_ID", 0))
 API_HASH = os.environ.get("TELEGRAM_API_HASH", "")
 
-# Имя файла сессии (НИКОГДА не коммитьте его в GitHub!)
+# Имя сессии
 SESSION_NAME = "obukhiv_bot_session"
 
-client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
-
-# Публичный канал для мониторинга (например, новостной канал региона)
+# Целевой канал для мониторинга (можно задать в Railway как переменную TARGET_CHANNEL)
 TARGET_CHANNEL = os.environ.get("TARGET_CHANNEL", "obukhiv_news_example")
+
+client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
 
 @client.on(events.NewMessage(chats=TARGET_CHANNEL))
 async def handle_new_message(event):
@@ -39,9 +38,7 @@ async def handle_new_message(event):
 
 def main():
     if not API_ID or not API_HASH:
-        print("⚠️ Внимание: API_ID или API_HASH не заданы!")
-        print("Создайте аккаунт на my.telegram.org, получите api_id и api_hash,")
-        print("задайте их через переменные окружения TELEGRAM_API_ID и TELEGRAM_API_HASH.")
+        print("⚠️ Внимание: TELEGRAM_API_ID или TELEGRAM_API_HASH не заданы в переменных окружения!")
         return
 
     print(f"Бот запущен в режиме предпросмотра для канала: {TARGET_CHANNEL}")
