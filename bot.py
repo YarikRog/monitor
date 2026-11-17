@@ -24,7 +24,6 @@ def get_sources(config):
     if env_source:
         sources = [*sources, env_source]
 
-    # Preserve order while removing duplicates and empty values.
     result = []
     seen = set()
     for source in sources:
