@@ -1,45 +1,92 @@
-import os
 import json
+import os
+from pathlib import Path
+
 from telethon import TelegramClient, events
+
 from filter import filter_message
 
-CONFIG_PATH = "config.json"
-if os.path.exists(CONFIG_PATH):
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        config = json.load(f)
-else:
-    config = {}
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = BASE_DIR / "config.json"
+SESSION_NAME = str(BASE_DIR / "obukhiv_monitor_session")
 
-API_ID = int(os.environ.get("TELEGRAM_API_ID", 0))
-API_HASH = os.environ.get("TELEGRAM_API_HASH", "")
 
-SESSION_NAME = "obukhiv_bot_session"
-TARGET_CHANNEL = os.environ.get("TARGET_CHANNEL", "obukhiv_news_example")
+def load_config():
+    with CONFIG_PATH.open("r", encoding="utf-8") as file:
+        return json.load(file)
 
-client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
 
-@client.on(events.NewMessage(chats=TARGET_CHANNEL))
-async def handle_new_message(event):
-    message_text = event.raw_text
-    result = filter_message(message_text)
-    
-    if result["matched"]:
-        print("\n" + "="*50)
-        print("🎯 НАЙДЕНО СОВПАДЕНИЕ (Режим предпросмотра):")
-        print(f"Населенные пункты: {', '.join(result['places'])}")
-        print(f"Канал: {TARGET_CHANNEL}")
-        print(f"Текст:\n{message_text}")
-        print("="*50)
+def get_sources(config):
+    """Return configured Telegram source usernames/chats, without placeholders."""
+    configured = config.get("telegram", {}).get("channel_sources", [])
+    env_source = os.environ.get("TARGET_CHANNEL", "").strip()
+    sources = configured if isinstance(configured, list) else []
+    if env_source:
+        sources = [*sources, env_source]
+
+    # Preserve order while removing duplicates and empty values.
+    result = []
+    seen = set()
+    for source in sources:
+        value = str(source).strip()
+        if value and value not in seen:
+            result.append(value)
+            seen.add(value)
+    return result
+
 
 def main():
-    if not API_ID or not API_HASH:
-        print("⚠️ Внимание: TELEGRAM_API_ID или TELEGRAM_API_HASH не заданы в переменных окружения!")
-        return
+    config = load_config()
+    api_id = os.environ.get("TELEGRAM_API_ID", "").strip()
+    api_hash = os.environ.get("TELEGRAM_API_HASH", "").strip()
 
-    print(f"Бот запущен в режиме предпросмотра для канала: {TARGET_CHANNEL}")
-    print("Ожидание новых сообщений...")
-    client.start()
-    client.run_until_disconnected()
+    if not api_id or not api_hash:
+        raise SystemExit(
+            "Не заданы TELEGRAM_API_ID и TELEGRAM_API_HASH. "
+            "Добавь их в переменные окружения Railway; не записывай секреты в Git."
+        )
+
+    try:
+        api_id = int(api_id)
+    except ValueError as exc:
+        raise SystemExit("TELEGRAM_API_ID должен быть числом.") from exc
+
+    sources = get_sources(config)
+    if not sources:
+        raise SystemExit(
+            "Источники пока не настроены. Добавь username/ссылки публичных "
+            "каналов в telegram.channel_sources в config.json."
+        )
+
+    client = TelegramClient(SESSION_NAME, api_id, api_hash)
+
+    @client.on(events.NewMessage(chats=sources))
+    async def handle_new_message(event):
+        message_text = event.raw_text or ""
+        result = filter_message(message_text)
+        if not result["matched"]:
+            return
+
+        chat = await event.get_chat()
+        source_name = getattr(chat, "title", None) or getattr(chat, "username", None)
+        source_name = source_name or str(event.chat_id)
+
+        print("\\n" + "=" * 60)
+        print("НАЙДЕНО УПОМИНАНИЕ НАСЕЛЁННОГО ПУНКТА")
+        print(f"Населённые пункты: {', '.join(result['places'])}")
+        print(f"Источник: {source_name}")
+        print(f"ID сообщения: {event.id}")
+        print(f"Текст:\\n{message_text}")
+        print("=" * 60, flush=True)
+
+    print(f"Мониторинг запускается. Источников: {len(sources)}")
+    for source in sources:
+        print(f" - {source}")
+    print("Режим предпросмотра: сообщения только выводятся в лог, рассылки нет.")
+
+    with client:
+        client.run_until_disconnected()
+
 
 if __name__ == "__main__":
     main()
