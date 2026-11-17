@@ -1,8 +1,9 @@
 {
   "center": {
     "name": "Обухів",
-    "latitude": 50.1072,
-    "longitude": 30.6258
+    "latitude": 50.11632,
+    "longitude": 30.63329,
+    "coordinate_source": "GeoNames record for Obukhiv in the previously processed UA.zip export"
   },
   "radius_km": 30,
   "distance_rule": "straight_line",
@@ -13,7 +14,7 @@
     "case_insensitive": true,
     "unicode_normalization": "NFKC",
     "boundary_aware": true,
-    "note": "Точні фразові збіги за основною назвою та вручну заданими варіантами."
+    "ambiguous_names_require_geographic_context": true
   },
   "telegram": {
     "account_connected": false,
