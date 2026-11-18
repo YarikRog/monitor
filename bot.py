@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from telethon import TelegramClient, events
+from telethon.sessions import StringSession
 
 from filter import filter_message
 
@@ -57,7 +58,9 @@ def main():
             "каналов в telegram.channel_sources в config.json."
         )
 
-    client = TelegramClient(SESSION_NAME, api_id, api_hash)
+    session_string = os.environ.get("TELEGRAM_SESSION", "").strip()
+    session = StringSession(session_string) if session_string else SESSION_NAME
+    client = TelegramClient(session, api_id, api_hash)
 
     @client.on(events.NewMessage(chats=sources))
     async def handle_new_message(event):
@@ -82,6 +85,11 @@ def main():
     for source in sources:
         print(f" - {source}")
     print("Режим предпросмотра: сообщения только выводятся в лог, рассылки нет.")
+
+    if session_string:
+        print("Используется TELEGRAM_SESSION из переменных окружения.")
+    else:
+        print("Используется локальная файловая сессия.")
 
     with client:
         client.run_until_disconnected()
