@@ -61,9 +61,12 @@ def process(conn, update):
                 INSERT INTO subscribers(chat_id, active) VALUES (%s, TRUE)
                 ON CONFLICT(chat_id) DO UPDATE SET active=TRUE, updated_at=NOW()
             """, (chat_id,))
-        reply = ("✅ Сповіщення про загрози для Обухова та околиць увімкнено.\n\n"
-                 "⚠️ " + NOTICE + "\n\n"
-                 "Щоб вимкнути сповіщення, надішліть /stop.")
+        reply = ("👋 Вітаємо в Обухів Монітор!\n\n"
+                 "📡 Бот відстежує повідомлення про повітряні загрози в Обухові та навколишніх населених пунктах.\n\n"
+                 "🔔 Ви підписані на сповіщення. Важливі повідомлення надходитимуть автоматично.\n\n"
+                 "⚠️ Увага! Інформація надходить із неофіційних джерел. Бот не замінює офіційні сигнали повітряної тривоги.\n\n"
+                 "🛡️ Бережіть себе та близьких!\n\n"
+                 "🔕 Вимкнути сповіщення — /stop")
     elif command == "/stop":
         with conn.transaction():
             conn.execute("UPDATE subscribers SET active=FALSE, updated_at=NOW() WHERE chat_id=%s", (chat_id,))
