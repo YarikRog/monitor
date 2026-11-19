@@ -78,6 +78,7 @@ def main():
         message_text = event.raw_text or ""
         result = filter_message(message_text)
         if not result["matched"]:
+            print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
             return
 
         chat = await event.get_chat()
@@ -133,6 +134,20 @@ def main():
         print("Используется локальная файловая сессия.")
 
     with client:
+        async def check_sources():
+            for source in sources:
+                try:
+                    entity = await client.get_entity(source)
+                    messages = await client.get_messages(entity, limit=1)
+                    if messages:
+                        sample = filter_message(messages[0].raw_text or "")
+                        print(f"Source OK: {source}; latest_id={messages[0].id}; filter_match={sample['matched']}; places={sample['places']}", flush=True)
+                    else:
+                        print(f"Source OK: {source}; no visible messages", flush=True)
+                except Exception as exc:
+                    print(f"Source ERROR: {source}; {type(exc).__name__}: {exc}", flush=True)
+
+        client.loop.run_until_complete(check_sources())
         client.run_until_disconnected()
 
 
