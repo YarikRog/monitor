@@ -5,7 +5,7 @@
     "longitude": 30.63329,
     "coordinate_source": "GeoNames record for Obukhiv in the previously processed UA.zip export"
   },
-  "radius_km": 30,
+  "radius_km": 35,
   "distance_rule": "straight_line",
   "include_statuses": [
     "include"
