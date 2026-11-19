@@ -147,7 +147,27 @@ def main():
                 except Exception as exc:
                     print(f"Source ERROR: {source}; {type(exc).__name__}: {exc}", flush=True)
 
+        async def audit_recent_messages():
+            for source in sources:
+                try:
+                    entity = await client.get_entity(source)
+                    checked = 0
+                    matches = []
+                    async for msg in client.iter_messages(entity, limit=100):
+                        checked += 1
+                        result = filter_message(msg.raw_text or "")
+                        if result["matched"]:
+                            matches.append((msg.id, result["places"]))
+                    print(f"AUDIT {source}: checked={checked}, matched={len(matches)}", flush=True)
+                    for message_id, places in matches[:10]:
+                        print(f"AUDIT MATCH {source}: id={message_id}, places={places}", flush=True)
+                    if len(matches) > 10:
+                        print(f"AUDIT {source}: {len(matches)-10} additional matches omitted", flush=True)
+                except Exception as exc:
+                    print(f"AUDIT ERROR {source}: {type(exc).__name__}: {exc}", flush=True)
+
         client.loop.run_until_complete(check_sources())
+        client.loop.run_until_complete(audit_recent_messages())
         client.run_until_disconnected()
 
 
