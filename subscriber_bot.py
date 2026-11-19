@@ -8,6 +8,8 @@ import urllib.request
 
 import psycopg
 
+from filter import filter_message
+
 NOTICE = ("Важливо: бот передає повідомлення з неофіційних джерел. "
           "Відсутність повідомлень не означає відсутність небезпеки. "
           "Стежте за офіційними сповіщеннями.")
@@ -63,6 +65,22 @@ def process(conn, update):
         with conn.transaction():
             conn.execute("UPDATE subscribers SET active=FALSE, updated_at=NOW() WHERE chat_id=%s", (chat_id,))
         reply = "🔕 Сповіщення вимкнено. Щоб підписатися знову, надішліть /start."
+    elif command == "/testfilter":
+        row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
+        if not row or not row[0]:
+            reply = "🔕 Спочатку увімкніть сповіщення командою /start."
+        else:
+            positive = filter_message("Навчальна перевірка: Обухів та Українка.")
+            negative = filter_message("Навчальна перевірка: Львів та Одеса.")
+            ok = positive["matched"] and {"Обухів", "Українка"}.issubset(set(positive["places"])) and not negative["matched"]
+            reply = (
+                "🧪 ПЕРЕВІРКА ФІЛЬТРА (без реальної загрози)\n\n"
+                + ("✅" if ok else "❌") + " Пошук населених пунктів: "
+                + ("працює" if ok else "потребує перевірки") + "\n"
+                + "📍 Знайдено: " + (", ".join(positive["places"]) or "нічого") + "\n"
+                + "🚫 Сторонні міста: " + ("відхилено" if not negative["matched"] else "помилковий збіг") + "\n\n"
+                + "Це локальний тест фільтра, не перевірка отримання постів із каналів або посилань на них."
+            )
     elif command == "/test":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
         if not row or not row[0]:
