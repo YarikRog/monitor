@@ -9,7 +9,7 @@ from filter import filter_message
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
-SESSION_NAME = str(BASE_DIR / "obukhiv_monitor_session")
+SESSION_NAME = str(Path(os.environ.get("TELEGRAM_SESSION_DIR", str(BASE_DIR))) / "obukhiv_monitor_session")
 
 
 def load_config():
