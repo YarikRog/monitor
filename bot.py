@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import urllib.parse
@@ -84,6 +85,8 @@ def main():
         chat = await event.get_chat()
         source_username = (getattr(chat, "username", None) or "").casefold()
         forward_everything = bool(forward_all_username and source_username == forward_all_username)
+        if forward_everything:
+            print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media={bool(event.message.media)}", flush=True)
         result = {"matched": True, "places": []} if forward_everything else filter_message(message_text)
         if not result["matched"]:
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
@@ -129,6 +132,8 @@ def main():
                         ON CONFLICT DO NOTHING RETURNING chat_id""",
                         (event.chat_id, event.id, chat_id)).fetchone()
                     if not claimed:
+                        if forward_everything:
+                            print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
                         continue
                     try:
                         data = urllib.parse.urlencode({"chat_id":chat_id,"text":alert}).encode()
@@ -136,9 +141,9 @@ def main():
                             "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
                         await __import__("asyncio").to_thread(
                             lambda: urllib.request.urlopen(req, timeout=20).close())
-                        print("Alert sent", flush=True)
+                        print(f"Alert sent: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
                     except Exception as exc:
-                        print("Alert delivery failed: " + type(exc).__name__, flush=True)
+                        print(f"Alert delivery failed: source={event.chat_id}, id={event.id}, error={type(exc).__name__}", flush=True)
         except psycopg.Error as exc:
             print("Database error: " + type(exc).__name__, flush=True)
 
@@ -187,6 +192,27 @@ def main():
                 except Exception as exc:
                     print(f"AUDIT ERROR {source}: {type(exc).__name__}: {exc}", flush=True)
 
+        async def diagnose_forward_all():
+            if not forward_all_username:
+                return
+            try:
+                entity = await client.get_entity(forward_all_username)
+                print(f"DIAG airalarm START: channel_id={entity.id}, username={getattr(entity, 'username', None)}", flush=True)
+                last_seen = None
+                while True:
+                    try:
+                        messages = await client.get_messages(entity, limit=1)
+                        if messages and messages[0].id != last_seen:
+                            msg = messages[0]
+                            print(f"DIAG airalarm POLL: latest_id={msg.id}, has_text={bool(msg.raw_text)}, media={bool(msg.media)}", flush=True)
+                            last_seen = msg.id
+                    except Exception as exc:
+                        print(f"DIAG airalarm POLL_ERROR: {type(exc).__name__}: {exc}", flush=True)
+                    await asyncio.sleep(60)
+            except Exception as exc:
+                print(f"DIAG airalarm START_ERROR: {type(exc).__name__}: {exc}", flush=True)
+
+        client.loop.create_task(diagnose_forward_all())
         client.loop.run_until_complete(check_sources())
         client.loop.run_until_complete(audit_recent_messages())
         client.run_until_disconnected()
