@@ -49,6 +49,23 @@ def get_sources(config):
     return result
 
 
+def duplicate_fingerprint(message_text):
+    """Conservative cross-channel deduplication; never suppress alarm changes."""
+    text = unicodedata.normalize("NFKC", message_text or "").casefold()
+    if not text.strip():
+        return None
+    # Keep official alert transitions and changing situations unsuppressed.
+    if re.search(r"\\b(?:тривога|тревога|відбій|отбой|скасування|отмена)\\b", text):
+        return None
+    # Ignore cosmetic formatting, but retain words, numbers, and directions.
+    text = re.sub(r"https?://\\S+|t\\.me/\\S+", " ", text)
+    text = re.sub(r"[^\\w\\s]", " ", text, flags=re.UNICODE)
+    text = re.sub(r"\\s+", " ", text).strip()
+    if not text:
+        return None
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def main():
     config = load_config()
     api_id = os.environ.get("TELEGRAM_API_ID", "").strip()
@@ -90,7 +107,7 @@ def main():
         source_username = (getattr(chat, "username", None) or "").casefold()
         forward_everything = bool(forward_all_username and source_username == forward_all_username)
         if forward_everything:
-            print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media={bool(getattr(event, "media", None))}", flush=True)
+            print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media={bool(getattr(event, 'media', None))}", flush=True)
         result = {"matched": True, "places": []} if forward_everything else filter_message(message_text)
         if not result["matched"]:
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
@@ -124,11 +141,8 @@ def main():
                  + message_text[:3200]
                  + "\n\n" + source_attribution
                  + "\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
-        # Only identical text across different sources is suppressed for 60 seconds.
-        # Distinct updates and alarm/all-clear messages are never delayed.
-        normalized = unicodedata.normalize("NFKC", message_text).casefold()
-        normalized = re.sub(r"\\s+", " ", normalized).strip()
-        content_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest() if normalized else None
+        # No delay: only near-identical text is suppressed within 60 seconds.
+        content_hash = duplicate_fingerprint(message_text) if not forward_everything else None
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS recent_alert_content (
@@ -148,9 +162,8 @@ def main():
                         if forward_everything:
                             print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
                         continue
-                    if content_hash and not forward_everything:
-                        # Serialize claims per subscriber and hash to prevent concurrent
-                        # live/poll handlers from sending the same content twice.
+                    if content_hash:
+                        # Atomic database claim protects against concurrent live/poll handlers.
                         now = time.time()
                         row = conn.execute("""INSERT INTO recent_alert_content
                             (chat_id, content_hash, source_id, first_seen)
