@@ -21,9 +21,11 @@ def get_sources(config):
     """Return configured Telegram source usernames/chats, without placeholders."""
     configured = config.get("telegram", {}).get("channel_sources", [])
     env_source = os.environ.get("TARGET_CHANNEL", "").strip()
+    env_channels = os.environ.get("TELEGRAM_CHANNELS", "")
     sources = configured if isinstance(configured, list) else []
+    sources = [*sources, *(part.strip() for part in env_channels.replace("\n", ",").split(","))]
     if env_source:
-        sources = [*sources, env_source]
+        sources.append(env_source)
 
     result = []
     seen = set()
@@ -54,8 +56,8 @@ def main():
     sources = get_sources(config)
     if not sources:
         raise SystemExit(
-            "Источники пока не настроены. Добавь username/ссылки публичных "
-            "каналов в telegram.channel_sources в config.json."
+            "Источники пока не настроены. Добавь TELEGRAM_CHANNELS "
+            "в Railway Variables (username через запятую)."
         )
 
     session_string = os.environ.get("TELEGRAM_SESSION", "").strip()
