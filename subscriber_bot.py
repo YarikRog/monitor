@@ -51,7 +51,10 @@ def process(conn, update):
     chat_id = chat.get("id")
     if chat_id is None or chat.get("type") != "private":
         return
-    command = (message.get("text") or "").split(maxsplit=1)[0].split("@", 1)[0]
+    text = (message.get("text") or "").strip()
+    command = text.split(maxsplit=1)[0].split("@", 1)[0]
+    admin_id = os.environ.get("ADMIN_ID", "").strip()
+    is_admin = admin_id.isdecimal() and str(chat_id) == admin_id
     if command == "/start":
         with conn.transaction():
             conn.execute("""
@@ -65,6 +68,12 @@ def process(conn, update):
         with conn.transaction():
             conn.execute("UPDATE subscribers SET active=FALSE, updated_at=NOW() WHERE chat_id=%s", (chat_id,))
         reply = "🔕 Сповіщення вимкнено. Щоб підписатися знову, надішліть /start."
+    elif is_admin and (text == "📊 Статистика" or command == "/admin"):
+        total, active = conn.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE active) FROM subscribers").fetchone()
+        reply = (f"📊 Статистика бота\\n\\n"
+                 f"👥 Всього користувачів: {total}\\n"
+                 f"✅ Активні підписки: {active}\\n"
+                 f"🔕 Вимкнули сповіщення: {total - active}")
     elif command == "/testfilter":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
         if not row or not row[0]:
@@ -91,7 +100,10 @@ def process(conn, update):
                      "⚠️ Це перевірка зв'язку, не повідомлення про небезпеку.")
     else:
         return
-    api("sendMessage", {"chat_id": chat_id, "text": reply})
+    payload = {"chat_id": chat_id, "text": reply}
+    if is_admin:
+        payload["reply_markup"] = json.dumps({"keyboard": [[{"text": "📊 Статистика"}]], "resize_keyboard": True})
+    api("sendMessage", payload)
 
 
 def main():
