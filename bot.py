@@ -86,7 +86,7 @@ def main():
         source_username = (getattr(chat, "username", None) or "").casefold()
         forward_everything = bool(forward_all_username and source_username == forward_all_username)
         if forward_everything:
-            print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media={bool(event.message.media)}", flush=True)
+            print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media={bool(getattr(event, "media", None))}", flush=True)
         result = {"matched": True, "places": []} if forward_everything else filter_message(message_text)
         if not result["matched"]:
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
@@ -192,27 +192,68 @@ def main():
                 except Exception as exc:
                     print(f"AUDIT ERROR {source}: {type(exc).__name__}: {exc}", flush=True)
 
-        async def diagnose_forward_all():
-            if not forward_all_username:
-                return
-            try:
-                entity = await client.get_entity(forward_all_username)
-                print(f"DIAG airalarm START: channel_id={entity.id}, username={getattr(entity, 'username', None)}", flush=True)
-                last_seen = None
-                while True:
-                    try:
-                        messages = await client.get_messages(entity, limit=1)
-                        if messages and messages[0].id != last_seen:
-                            msg = messages[0]
-                            print(f"DIAG airalarm POLL: latest_id={msg.id}, has_text={bool(msg.raw_text)}, media={bool(msg.media)}", flush=True)
-                            last_seen = msg.id
-                    except Exception as exc:
-                        print(f"DIAG airalarm POLL_ERROR: {type(exc).__name__}: {exc}", flush=True)
-                    await asyncio.sleep(60)
-            except Exception as exc:
-                print(f"DIAG airalarm START_ERROR: {type(exc).__name__}: {exc}", flush=True)
+        async def poll_missed_messages():
+            """Recover posts missed by live updates, with durable per-channel cursors."""
+            with psycopg.connect(db_url, autocommit=True) as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS channel_cursors (
+                    source_id BIGINT PRIMARY KEY, last_id BIGINT NOT NULL)""")
 
-        client.loop.create_task(diagnose_forward_all())
+            channels = []
+            for source in sources:
+                try:
+                    entity = await client.get_entity(source)
+                    source_id = int(entity.id)
+                    with psycopg.connect(db_url, autocommit=True) as conn:
+                        row = conn.execute(
+                            "SELECT last_id FROM channel_cursors WHERE source_id=%s",
+                            (source_id,)
+                        ).fetchone()
+                        if row is None:
+                            latest = await client.get_messages(entity, limit=1)
+                            baseline = latest[0].id if latest else 0
+                            conn.execute(
+                                """INSERT INTO channel_cursors(source_id, last_id)
+                                   VALUES (%s, %s) ON CONFLICT DO NOTHING""",
+                                (source_id, baseline)
+                            )
+                            print(f"POLL BASELINE: {source} id={baseline} (old posts not replayed)", flush=True)
+                    channels.append((source, entity, source_id))
+                except Exception as exc:
+                    print(f"POLL SETUP ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
+
+            while True:
+                for source, entity, source_id in channels:
+                    try:
+                        with psycopg.connect(db_url, autocommit=True) as conn:
+                            row = conn.execute(
+                                "SELECT last_id FROM channel_cursors WHERE source_id=%s",
+                                (source_id,)
+                            ).fetchone()
+                            if row is None:
+                                continue
+                            cursor = row[0]
+                        # Oldest first; do not skip messages when more than 100 arrive.
+                        messages = await client.get_messages(
+                            entity, limit=100, min_id=cursor, reverse=True
+                        )
+                        for msg in messages:
+                            if msg.id <= cursor:
+                                continue
+                            print(f"POLL RECOVER: {source} id={msg.id}", flush=True)
+                            await handle_new_message(msg)
+                            with psycopg.connect(db_url, autocommit=True) as conn:
+                                conn.execute(
+                                    "UPDATE channel_cursors SET last_id=%s WHERE source_id=%s",
+                                    (msg.id, source_id)
+                                )
+                            cursor = msg.id
+                        if len(messages) == 100:
+                            print(f"POLL BACKLOG: {source} batch=100", flush=True)
+                    except Exception as exc:
+                        print(f"POLL ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
+                await asyncio.sleep(5)
+
+        client.loop.create_task(poll_missed_messages())
         client.loop.run_until_complete(check_sources())
         client.loop.run_until_complete(audit_recent_messages())
         client.run_until_disconnected()
