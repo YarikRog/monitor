@@ -73,8 +73,11 @@ def process(conn, update):
 
 
 def main():
-    if not os.environ.get("BOT_TOKEN") or not os.environ.get("DATABASE_URL"):
-        raise SystemExit("Для запуску потрібні BOT_TOKEN і DATABASE_URL у Railway Variables")
+    missing = [name for name in ("BOT_TOKEN", "DATABASE_URL") if not os.environ.get(name, "").strip()]
+    if missing:
+        raise SystemExit("Відсутні або порожні змінні: " + ", ".join(missing))
+    if os.environ["DATABASE_URL"].startswith("${{"):
+        raise SystemExit("DATABASE_URL не розгорнуто Railway: перевір Reference на Postgres")
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         initialize(conn)
         row = conn.execute("SELECT value FROM bot_state WHERE key='update_offset'").fetchone()
