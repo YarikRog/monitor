@@ -1,5 +1,9 @@
 import json
 import os
+import urllib.parse
+import urllib.request
+
+import psycopg
 from pathlib import Path
 
 from telethon import TelegramClient, events
@@ -64,6 +68,11 @@ def main():
     session = StringSession(session_string) if session_string else SESSION_NAME
     client = TelegramClient(session, api_id, api_hash)
 
+    db_url = os.environ.get("DATABASE_URL", "").strip()
+    token = os.environ.get("BOT_TOKEN", "").strip()
+    if not db_url or not token:
+        raise SystemExit("Collector needs DATABASE_URL and BOT_TOKEN")
+
     @client.on(events.NewMessage(chats=sources))
     async def handle_new_message(event):
         message_text = event.raw_text or ""
@@ -83,10 +92,40 @@ def main():
         print(f"Текст:\n{message_text}")
         print("=" * 60, flush=True)
 
+        alert = ("📡 Моніторингове повідомлення\\n"
+                 + "📍 " + ", ".join(result["places"]) + "\\n"
+                 + "📢 " + source_name + "\\n\\n"
+                 + message_text[:3200]
+                 + "\\n\\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
+        try:
+            with psycopg.connect(db_url, autocommit=True) as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS delivered_alerts (
+                    source_id BIGINT NOT NULL, message_id BIGINT NOT NULL,
+                    chat_id BIGINT NOT NULL,
+                    PRIMARY KEY(source_id, message_id, chat_id))""")
+                for (chat_id,) in conn.execute("SELECT chat_id FROM subscribers WHERE active=TRUE"):
+                    claimed = conn.execute("""INSERT INTO delivered_alerts
+                        (source_id, message_id, chat_id) VALUES (%s,%s,%s)
+                        ON CONFLICT DO NOTHING RETURNING chat_id""",
+                        (event.chat_id, event.id, chat_id)).fetchone()
+                    if not claimed:
+                        continue
+                    try:
+                        data = urllib.parse.urlencode({"chat_id":chat_id,"text":alert}).encode()
+                        req = urllib.request.Request(
+                            "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
+                        await __import__("asyncio").to_thread(
+                            lambda: urllib.request.urlopen(req, timeout=20).close())
+                        print("Alert sent", flush=True)
+                    except Exception as exc:
+                        print("Alert delivery failed: " + type(exc).__name__, flush=True)
+        except psycopg.Error as exc:
+            print("Database error: " + type(exc).__name__, flush=True)
+
     print(f"Мониторинг запускается. Источников: {len(sources)}")
     for source in sources:
         print(f" - {source}")
-    print("Режим предпросмотра: сообщения только выводятся в лог, рассылки нет.")
+    print("Режим рассылки: совпадения отправляются активным подписчикам.")
 
     if session_string:
         print("Используется TELEGRAM_SESSION из переменных окружения.")
