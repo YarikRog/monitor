@@ -1,0 +1,104 @@
+"""Obukhiv subscriber bot. Requires BOT_TOKEN and DATABASE_URL."""
+import json
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import psycopg
+
+NOTICE = ("Важливо: бот передає повідомлення з неофіційних джерел. "
+          "Відсутність повідомлень не означає відсутність небезпеки. "
+          "Стежте за офіційними сповіщеннями.")
+
+
+def api(method, payload):
+    data = urllib.parse.urlencode(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{os.environ['BOT_TOKEN'].strip()}/{method}",
+        data=data,
+    )
+    with urllib.request.urlopen(req, timeout=45) as response:
+        result = json.load(response)
+    if not result.get("ok"):
+        raise RuntimeError(f"Bot API rejected {method}")
+    return result["result"]
+
+
+def initialize(conn):
+    with conn.transaction():
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS subscribers (
+                chat_id BIGINT PRIMARY KEY,
+                active BOOLEAN NOT NULL DEFAULT TRUE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS bot_state (
+                key TEXT PRIMARY KEY,
+                value BIGINT NOT NULL
+            )
+        """)
+
+
+def process(conn, update):
+    message = update.get("message") or {}
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id")
+    if chat_id is None or chat.get("type") != "private":
+        return
+    command = (message.get("text") or "").split(maxsplit=1)[0].split("@", 1)[0]
+    if command == "/start":
+        with conn.transaction():
+            conn.execute("""
+                INSERT INTO subscribers(chat_id, active) VALUES (%s, TRUE)
+                ON CONFLICT(chat_id) DO UPDATE SET active=TRUE, updated_at=NOW()
+            """, (chat_id,))
+        reply = ("✅ Ви підписані на моніторинг Обухова та околиць (30 км).\n\n"
+                 "Збір повідомлень поки налаштовується, сповіщення ще не надходять.\n"
+                 "Вимкнути підписку: /stop\nПеревірити стан: /status\n\n" + NOTICE)
+    elif command == "/stop":
+        with conn.transaction():
+            conn.execute("UPDATE subscribers SET active=FALSE, updated_at=NOW() WHERE chat_id=%s", (chat_id,))
+        reply = "🔕 Сповіщення вимкнено. Щоб підписатися знову, надішліть /start."
+    elif command == "/status":
+        row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
+        reply = ("✅ Підписка активна." if row and row[0] else "🔕 Підписка неактивна.")
+        reply += "\nМоніторингові сповіщення поки не підключені."
+    else:
+        return
+    api("sendMessage", {"chat_id": chat_id, "text": reply})
+
+
+def main():
+    if not os.environ.get("BOT_TOKEN") or not os.environ.get("DATABASE_URL"):
+        raise SystemExit("Для запуску потрібні BOT_TOKEN і DATABASE_URL у Railway Variables")
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+        initialize(conn)
+        row = conn.execute("SELECT value FROM bot_state WHERE key='update_offset'").fetchone()
+        offset = row[0] if row else None
+        print("Бот підписок запущено; моніторингові сповіщення ще не підключені.", flush=True)
+        while True:
+            try:
+                updates = api("getUpdates", {
+                    "timeout": 25,
+                    **({"offset": offset} if offset is not None else {}),
+                    "allowed_updates": json.dumps(["message"]),
+                })
+                for update in updates:
+                    process(conn, update)
+                    offset = update["update_id"] + 1
+                    with conn.transaction():
+                        conn.execute("""
+                            INSERT INTO bot_state(key, value) VALUES ('update_offset', %s)
+                            ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value
+                        """, (offset,))
+            except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError, psycopg.Error) as exc:
+                print(f"Subscriber bot: {type(exc).__name__}: {exc}", flush=True)
+                time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()
