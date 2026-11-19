@@ -30,6 +30,9 @@ def get_sources(config):
     sources = [*sources, *(part.strip() for part in env_channels.replace("\n", ",").split(","))]
     if env_source:
         sources.append(env_source)
+    forward_all = os.environ.get("FORWARD_ALL_CHANNEL", "").strip()
+    if forward_all:
+        sources.append(forward_all)
 
     result = []
     seen = set()
@@ -73,15 +76,19 @@ def main():
     if not db_url or not token:
         raise SystemExit("Collector needs DATABASE_URL and BOT_TOKEN")
 
+    forward_all_username = os.environ.get("FORWARD_ALL_CHANNEL", "").strip().lstrip("@").casefold()
+
     @client.on(events.NewMessage(chats=sources))
     async def handle_new_message(event):
         message_text = event.raw_text or ""
-        result = filter_message(message_text)
+        chat = await event.get_chat()
+        source_username = (getattr(chat, "username", None) or "").casefold()
+        forward_everything = bool(forward_all_username and source_username == forward_all_username)
+        result = {"matched": True, "places": []} if forward_everything else filter_message(message_text)
         if not result["matched"]:
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
             return
 
-        chat = await event.get_chat()
         source_name = getattr(chat, "title", None) or getattr(chat, "username", None)
         source_name = source_name or str(event.chat_id)
 
@@ -105,7 +112,7 @@ def main():
         )
 
         alert = ("📡 Моніторингове повідомлення\n"
-                 + "📍 " + ", ".join(result["places"]) + "\n"
+                 + ("📍 " + ", ".join(result["places"]) + "\n" if result["places"] else "")
                  + "📢 " + source_name + "\n\n"
                  + message_text[:3200]
                  + "\n\n" + source_attribution
@@ -139,6 +146,8 @@ def main():
     for source in sources:
         print(f" - {source}")
     print("Режим рассылки: совпадения отправляются активным подписчикам.")
+    if forward_all_username:
+        print(f"Без геофильтра: @{forward_all_username}", flush=True)
 
     if session_string:
         print("Используется TELEGRAM_SESSION из переменных окружения.")
