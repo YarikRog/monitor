@@ -92,7 +92,7 @@ def find_places(message: str, places=None):
 # Conservative: a regional label only scopes its own section.
 _FOREIGN = set("миколаївщина|николаевщина|одещина|одесщина|харківщина|харьковщина|дніпропетровщина|днепропетровщина|херсонщина|сумщина|чернігівщина|черниговщина|полтавщина|черкащина|житомирщина|вінниччина|кіровоградщина|львівщина|львовщина|рівненщина|тернопільщина|хмельниччина|закарпаття|донеччина|луганщина|буковина|волинь|крим|крым".split("|"))
 _LOCAL = set("київщина|киевщина".split("|"))
-_REGION_RE = re.compile(r"(?<!\\w)(" + "|".join(re.escape(x) for x in sorted(_FOREIGN | _LOCAL, key=len, reverse=True)) + r")\\s*[:：]", re.I)
+_REGION_RE = re.compile(r"(?<!\w)(" + "|".join(re.escape(x) for x in sorted(_FOREIGN | _LOCAL, key=len, reverse=True)) + r")\s*[:：]", re.I)
 
 
 def find_places_with_region_guard(message: str):
