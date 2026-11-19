@@ -93,11 +93,23 @@ def main():
         print(f"Текст:\n{message_text}")
         print("=" * 60, flush=True)
 
+        # Public channel posts have a stable t.me link; private sources may not.
+        source_username = getattr(chat, "username", None)
+        source_link = (
+            f"https://t.me/{source_username}/{event.id}"
+            if source_username else None
+        )
+        source_attribution = (
+            f"🔗 Джерело: {source_link}"
+            if source_link else f"📢 Джерело: {source_name}"
+        )
+
         alert = ("📡 Моніторингове повідомлення\n"
                  + "📍 " + ", ".join(result["places"]) + "\n"
                  + "📢 " + source_name + "\n\n"
                  + message_text[:3200]
-                 + "\n\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
+                 + "\n\n" + source_attribution
+                 + "\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS delivered_alerts (
