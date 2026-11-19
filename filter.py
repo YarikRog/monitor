@@ -88,6 +88,32 @@ def find_places(message: str, places=None):
     return found
 
 
+
+# Conservative: a regional label only scopes its own section.
+_FOREIGN = set("миколаївщина|николаевщина|одещина|одесщина|харківщина|харьковщина|дніпропетровщина|днепропетровщина|херсонщина|сумщина|чернігівщина|черниговщина|полтавщина|черкащина|житомирщина|вінниччина|кіровоградщина|львівщина|львовщина|рівненщина|тернопільщина|хмельниччина|закарпаття|донеччина|луганщина|буковина|волинь|крим|крым".split("|"))
+_LOCAL = set("київщина|киевщина".split("|"))
+_REGION_RE = re.compile(r"(?<!\\w)(" + "|".join(re.escape(x) for x in sorted(_FOREIGN | _LOCAL, key=len, reverse=True)) + r")\\s*[:：]", re.I)
+
+
+def find_places_with_region_guard(message: str):
+    text = norm(message)
+    headers = list(_REGION_RE.finditer(text))
+    if not headers:
+        return find_places(message)
+    sections = [(None, text[:headers[0].start()])]
+    for index, header in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
+        sections.append((header.group(1), text[header.end():end]))
+    found = []
+    for region, section in sections:
+        if region in _FOREIGN:
+            continue
+        for place in find_places(section):
+            if place not in found:
+                found.append(place)
+    return found
+
+
 def filter_message(message: str):
-    places = find_places(message)
+    places = find_places_with_region_guard(message)
     return {"matched": bool(places), "places": places, "text": message or ""}
