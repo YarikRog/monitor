@@ -1,5 +1,9 @@
 import asyncio
 import json
+import hashlib
+import re
+import time
+import unicodedata
 import os
 import urllib.parse
 import urllib.request
@@ -120,8 +124,17 @@ def main():
                  + message_text[:3200]
                  + "\n\n" + source_attribution
                  + "\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
+        # Only identical text across different sources is suppressed for 60 seconds.
+        # Distinct updates and alarm/all-clear messages are never delayed.
+        normalized = unicodedata.normalize("NFKC", message_text).casefold()
+        normalized = re.sub(r"\\s+", " ", normalized).strip()
+        content_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest() if normalized else None
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS recent_alert_content (
+                    chat_id BIGINT NOT NULL, content_hash TEXT NOT NULL,
+                    source_id BIGINT NOT NULL, first_seen DOUBLE PRECISION NOT NULL,
+                    PRIMARY KEY(chat_id, content_hash))""")
                 conn.execute("""CREATE TABLE IF NOT EXISTS delivered_alerts (
                     source_id BIGINT NOT NULL, message_id BIGINT NOT NULL,
                     chat_id BIGINT NOT NULL,
@@ -135,6 +148,22 @@ def main():
                         if forward_everything:
                             print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
                         continue
+                    if content_hash and not forward_everything:
+                        # Serialize claims per subscriber and hash to prevent concurrent
+                        # live/poll handlers from sending the same content twice.
+                        now = time.time()
+                        row = conn.execute("""INSERT INTO recent_alert_content
+                            (chat_id, content_hash, source_id, first_seen)
+                            VALUES (%s, %s, %s, %s)
+                            ON CONFLICT (chat_id, content_hash) DO UPDATE
+                            SET source_id=EXCLUDED.source_id,
+                                first_seen=EXCLUDED.first_seen
+                            WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 60
+                            RETURNING source_id""",
+                            (chat_id, content_hash, event.chat_id, now)).fetchone()
+                        if not row:
+                            print(f"CONTENT DUPLICATE suppressed: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
+                            continue
                     try:
                         data = urllib.parse.urlencode({"chat_id":chat_id,"text":alert}).encode()
                         req = urllib.request.Request(
