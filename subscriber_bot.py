@@ -56,31 +56,13 @@ def process(conn, update):
                 INSERT INTO subscribers(chat_id, active) VALUES (%s, TRUE)
                 ON CONFLICT(chat_id) DO UPDATE SET active=TRUE, updated_at=NOW()
             """, (chat_id,))
-        reply = ("🟢 Ви підписані на моніторинг!\n\n"
-                 "📍 Обухів та околиці — 30 км\n\n"
-                 "📡 Зараз налаштовуємо отримання повідомлень із моніторингових каналів.\n"
-                 "🔔 Сповіщення поки не надходять.\n\n"
-                 "⚙️ Керування:\n/status — перевірити стан\n/stop — вимкнути підписку\n\n"
-                 "⚠️ " + NOTICE)
+        reply = ("✅ Сповіщення про загрози для Обухова та околиць увімкнено.\n\n"
+                 "⚠️ " + NOTICE + "\n\n"
+                 "Щоб вимкнути сповіщення, надішліть /stop.")
     elif command == "/stop":
         with conn.transaction():
             conn.execute("UPDATE subscribers SET active=FALSE, updated_at=NOW() WHERE chat_id=%s", (chat_id,))
         reply = "🔕 Сповіщення вимкнено. Щоб підписатися знову, надішліть /start."
-    elif command == "/test":
-        row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
-        if not row or not row[0]:
-            reply = "🔕 Спочатку увімкніть підписку командою /start."
-        else:
-            reply = ("🧪 ТЕСТОВЕ СПОВІЩЕННЯ\n\n"
-                     "📍 Обухів та околиці — 30 км\n"
-                     "📡 Перевірка доставки повідомлень.\n\n"
-                     "✅ Якщо ви бачите це повідомлення, бот може надсилати сповіщення.\n"
-                     "⚠️ Це тест, не повідомлення про небезпеку.")
-    elif command == "/status":
-        row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
-        reply = "📍 Територія: Обухів + 30 км\n"
-        reply += ("🟢 Підписка: активна" if row and row[0] else "🔕 Підписка: неактивна")
-        reply += "\n🟡 Моніторинг: налаштовується\n🔔 Сповіщення: ще не підключені"
     else:
         return
     api("sendMessage", {"chat_id": chat_id, "text": reply})
@@ -96,7 +78,7 @@ def main():
         initialize(conn)
         row = conn.execute("SELECT value FROM bot_state WHERE key='update_offset'").fetchone()
         offset = row[0] if row else None
-        print("Бот підписок запущено; моніторингові сповіщення ще не підключені.", flush=True)
+        print("Бот підписок запущено.", flush=True)
         while True:
             try:
                 updates = api("getUpdates", {
