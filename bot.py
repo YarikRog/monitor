@@ -130,18 +130,12 @@ def main():
             f"https://t.me/{source_username}/{event.id}"
             if source_username else None
         )
-        source_attribution = (
-            f"🔗 Джерело: {source_link}"
-            if source_link else f"📢 Джерело: {source_name}"
-        )
-
         alert = ("📡 Моніторингове повідомлення\n"
                  + ("📍 " + ", ".join(result["places"]) + "\n" if result["places"] else "")
                  + "📢 " + source_name + "\n\n"
                  + message_text[:3200]
-                 + "\n\n" + source_attribution
-                 + "\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
-        # No delay: only near-identical text is suppressed within 60 seconds.
+                 + "\n\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
+        # No delay: only near-identical text is suppressed within 30 seconds.
         content_hash = duplicate_fingerprint(message_text) if not forward_everything else None
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
@@ -171,14 +165,22 @@ def main():
                             ON CONFLICT (chat_id, content_hash) DO UPDATE
                             SET source_id=EXCLUDED.source_id,
                                 first_seen=EXCLUDED.first_seen
-                            WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 60
+                            WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 30
                             RETURNING source_id""",
                             (chat_id, content_hash, event.chat_id, now)).fetchone()
                         if not row:
                             print(f"CONTENT DUPLICATE suppressed: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
                             continue
                     try:
-                        data = urllib.parse.urlencode({"chat_id":chat_id,"text":alert}).encode()
+                        payload = {"chat_id": chat_id, "text": alert}
+                        if source_link:
+                            payload["reply_markup"] = json.dumps({
+                                "inline_keyboard": [[{
+                                    "text": "🔗 Переглянути джерело",
+                                    "url": source_link,
+                                }]]
+                            }, ensure_ascii=False)
+                        data = urllib.parse.urlencode(payload).encode()
                         req = urllib.request.Request(
                             "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
                         await __import__("asyncio").to_thread(
