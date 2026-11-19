@@ -70,9 +70,9 @@ def process(conn, update):
         reply = "🔕 Сповіщення вимкнено. Щоб підписатися знову, надішліть /start."
     elif is_admin and (text == "📊 Статистика" or command == "/admin"):
         total, active = conn.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE active) FROM subscribers").fetchone()
-        reply = (f"📊 Статистика бота\\n\\n"
-                 f"👥 Всього користувачів: {total}\\n"
-                 f"✅ Активні підписки: {active}\\n"
+        reply = (f"📊 Статистика бота\n\n"
+                 f"👥 Всього користувачів: {total}\n"
+                 f"✅ Активні підписки: {active}\n"
                  f"🔕 Вимкнули сповіщення: {total - active}")
     elif command == "/testfilter":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
