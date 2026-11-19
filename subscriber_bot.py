@@ -66,6 +66,16 @@ def process(conn, update):
         with conn.transaction():
             conn.execute("UPDATE subscribers SET active=FALSE, updated_at=NOW() WHERE chat_id=%s", (chat_id,))
         reply = "🔕 Сповіщення вимкнено. Щоб підписатися знову, надішліть /start."
+    elif command == "/test":
+        row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
+        if not row or not row[0]:
+            reply = "🔕 Спочатку увімкніть підписку командою /start."
+        else:
+            reply = ("🧪 ТЕСТОВЕ СПОВІЩЕННЯ\\n\\n"
+                     "📍 Обухів та околиці — 30 км\\n"
+                     "📡 Перевірка доставки повідомлень.\\n\\n"
+                     "✅ Якщо ви бачите це повідомлення, бот може надсилати сповіщення.\\n"
+                     "⚠️ Це тест, не повідомлення про небезпеку.")
     elif command == "/status":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
         reply = "📍 Територія: Обухів + 30 км\n"
