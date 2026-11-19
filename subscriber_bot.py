@@ -56,17 +56,21 @@ def process(conn, update):
                 INSERT INTO subscribers(chat_id, active) VALUES (%s, TRUE)
                 ON CONFLICT(chat_id) DO UPDATE SET active=TRUE, updated_at=NOW()
             """, (chat_id,))
-        reply = ("✅ Ви підписані на моніторинг Обухова та околиць (30 км).\n\n"
-                 "Збір повідомлень поки налаштовується, сповіщення ще не надходять.\n"
-                 "Вимкнути підписку: /stop\nПеревірити стан: /status\n\n" + NOTICE)
+        reply = ("🟢 Ви підписані на моніторинг!\n\n"
+                 "📍 Обухів та околиці — 30 км\n\n"
+                 "📡 Зараз налаштовуємо отримання повідомлень із моніторингових каналів.\n"
+                 "🔔 Сповіщення поки не надходять.\n\n"
+                 "⚙️ Керування:\n/status — перевірити стан\n/stop — вимкнути підписку\n\n"
+                 "⚠️ " + NOTICE)
     elif command == "/stop":
         with conn.transaction():
             conn.execute("UPDATE subscribers SET active=FALSE, updated_at=NOW() WHERE chat_id=%s", (chat_id,))
         reply = "🔕 Сповіщення вимкнено. Щоб підписатися знову, надішліть /start."
     elif command == "/status":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
-        reply = ("✅ Підписка активна." if row and row[0] else "🔕 Підписка неактивна.")
-        reply += "\nМоніторингові сповіщення поки не підключені."
+        reply = "📍 Територія: Обухів + 30 км\n"
+        reply += ("🟢 Підписка: активна" if row and row[0] else "🔕 Підписка: неактивна")
+        reply += "\n🟡 Моніторинг: налаштовується\n🔔 Сповіщення: ще не підключені"
     else:
         return
     api("sendMessage", {"chat_id": chat_id, "text": reply})
