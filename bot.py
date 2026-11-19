@@ -93,11 +93,11 @@ def main():
         print(f"Текст:\n{message_text}")
         print("=" * 60, flush=True)
 
-        alert = ("📡 Моніторингове повідомлення\\n"
-                 + "📍 " + ", ".join(result["places"]) + "\\n"
-                 + "📢 " + source_name + "\\n\\n"
+        alert = ("📡 Моніторингове повідомлення\n"
+                 + "📍 " + ", ".join(result["places"]) + "\n"
+                 + "📢 " + source_name + "\n\n"
                  + message_text[:3200]
-                 + "\\n\\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
+                 + "\n\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS delivered_alerts (
