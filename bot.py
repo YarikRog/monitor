@@ -109,6 +109,11 @@ def main():
         forward_everything = bool(forward_all_username and source_username == forward_all_username)
         if forward_everything:
             print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media={bool(getattr(event, 'media', None))}", flush=True)
+            # The channel publishes map/photo posts alongside text alerts.
+            # Forward only standalone text posts, never photo captions or media.
+            if getattr(event, "media", None) or not message_text.strip():
+                print(f"SKIP airalarm media/empty: id={event.id}", flush=True)
+                return
         result = {"matched": True, "places": []} if forward_everything else filter_message(message_text)
         if not result["matched"]:
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
