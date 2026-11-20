@@ -77,6 +77,13 @@ def find_places(message: str, places=None):
         if not match:
             continue
 
+        # "Українці" can mean residents of Ukraine or the locative of Українка.
+        # Require an immediately preceding place preposition for this form.
+        if canonical == "Українка" and alias == "українці":
+            prefix = text[max(0, match.start() - 12):match.start()]
+            if not re.search(r"(?:^|\\s)(?:в|у|на|по)\\s+$", prefix):
+                continue
+
         if alias in AMBIGUOUS_NAMES:
             context = text[max(0, match.start() - 24):min(len(text), match.end() + 24)]
             if not any(marker in context for marker in GEO_CONTEXT_MARKERS):
