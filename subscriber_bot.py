@@ -43,6 +43,11 @@ def initialize(conn):
                 value BIGINT NOT NULL
             )
         """)
+        # One-time migration: restore subscribers who previously used /stop.
+        migrated = conn.execute("SELECT 1 FROM bot_state WHERE key = %s", ("stop_removed_v1",)).fetchone()
+        if not migrated:
+            conn.execute("UPDATE subscribers SET active=TRUE, updated_at=NOW() WHERE active=FALSE")
+            conn.execute("INSERT INTO bot_state(key, value) VALUES (%s, 1)", ("stop_removed_v1",))
 
 
 def process(conn, update):
@@ -65,18 +70,13 @@ def process(conn, update):
                  "📡 Бот відстежує повідомлення про повітряні загрози в Обухові та навколишніх населених пунктах.\n\n"
                  "🔔 Ви підписані на сповіщення. Важливі повідомлення надходитимуть автоматично.\n\n"
                  "⚠️ Увага! Інформація надходить із неофіційних джерел. Бот не замінює офіційні сигнали повітряної тривоги.\n\n"
-                 "🛡️ Бережіть себе та близьких!\n\n"
-                 "🔕 Вимкнути сповіщення — /stop")
-    elif command == "/stop":
-        with conn.transaction():
-            conn.execute("UPDATE subscribers SET active=FALSE, updated_at=NOW() WHERE chat_id=%s", (chat_id,))
-        reply = "🔕 Сповіщення вимкнено. Щоб підписатися знову, надішліть /start."
+                 "🛡️ Бережіть себе та близьких!")
     elif is_admin and (text == "📊 Статистика" or command == "/admin"):
         total, active = conn.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE active) FROM subscribers").fetchone()
         reply = (f"📊 Статистика бота\n\n"
                  f"👥 Всього користувачів: {total}\n"
                  f"✅ Активні підписки: {active}\n"
-                 f"🔕 Вимкнули сповіщення: {total - active}")
+                 f"📭 Неактивні підписки: {total - active}")
     elif command == "/testfilter":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
         if not row or not row[0]:
