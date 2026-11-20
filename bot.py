@@ -136,8 +136,7 @@ def main():
             f"https://t.me/{source_username}/{event.id}"
             if source_username else None
         )
-        alert = ("📡 <b>ОБУХІВ | МОНІТОР</b>\n"
-                 + "<code>● НОВЕ ПОВІДОМЛЕННЯ</code>\n\n"
+        alert = ("🚨 <b>НОВЕ ПОВІДОМЛЕННЯ</b>\n\n"
                  + "━━━━━━━━━━━━━━\n"
                  + ("📍 <b>" + html.escape(", ".join(result["places"]).upper()) + "</b>\n\n" if result["places"] else "")
                  + html.escape(message_text[:3200])
