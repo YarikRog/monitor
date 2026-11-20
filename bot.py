@@ -1,6 +1,7 @@
 import asyncio
 import json
 import hashlib
+import html
 import re
 import time
 import unicodedata
@@ -130,11 +131,13 @@ def main():
             f"https://t.me/{source_username}/{event.id}"
             if source_username else None
         )
-        alert = ("📡 Моніторингове повідомлення\n"
-                 + ("📍 " + ", ".join(result["places"]) + "\n" if result["places"] else "")
-                 + "📢 " + source_name + "\n\n"
-                 + message_text[:3200]
-                 + "\n\n⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
+        alert = ("<b>🚨 НОВЕ ПОВІДОМЛЕННЯ</b>\n"
+                 + "━━━━━━━━━━━━━━\n"
+                 + ("📍 <b>" + html.escape(", ".join(result["places"])) + "</b>\n" if result["places"] else "")
+                 + "📢 <b>" + html.escape(source_name) + "</b>\n\n"
+                 + html.escape(message_text[:3200])
+                 + "\n\n━━━━━━━━━━━━━━\n"
+                 + "⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
         # No delay: only near-identical text is suppressed within 30 seconds.
         content_hash = duplicate_fingerprint(message_text) if not forward_everything else None
         try:
@@ -172,7 +175,7 @@ def main():
                             print(f"CONTENT DUPLICATE suppressed: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
                             continue
                     try:
-                        payload = {"chat_id": chat_id, "text": alert}
+                        payload = {"chat_id": chat_id, "text": alert, "parse_mode": "HTML"}
                         if source_link:
                             payload["reply_markup"] = json.dumps({
                                 "inline_keyboard": [[{
