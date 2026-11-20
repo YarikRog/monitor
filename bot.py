@@ -136,13 +136,14 @@ def main():
             f"https://t.me/{source_username}/{event.id}"
             if source_username else None
         )
-        alert = ("<b>🚨 НОВЕ ПОВІДОМЛЕННЯ</b>\n"
+        alert = ("📡 <b>ОБУХІВ | МОНІТОР</b>\n"
+                 + "<code>● НОВЕ ПОВІДОМЛЕННЯ</code>\n\n"
                  + "━━━━━━━━━━━━━━\n"
-                 + ("📍 <b>" + html.escape(", ".join(result["places"])) + "</b>\n" if result["places"] else "")
-                 + "📢 <b>" + html.escape(source_name) + "</b>\n\n"
+                 + ("📍 <b>" + html.escape(", ".join(result["places"]).upper()) + "</b>\n\n" if result["places"] else "")
                  + html.escape(message_text[:3200])
-                 + "\n\n━━━━━━━━━━━━━━\n"
-                 + "⚠️ Неофіційне джерело. Перевіряйте офіційні сповіщення.")
+                 + "\n\n━━━━━━━━━━━━━━\n\n"
+                 + "📢 <i>" + html.escape(source_name) + "</i>\n\n"
+                 + "⚠️ Неофіційна інформація. Перевіряйте офіційні сповіщення.")
         # No delay: only near-identical text is suppressed within 30 seconds.
         content_hash = duplicate_fingerprint(message_text) if not forward_everything else None
         try:
