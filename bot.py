@@ -67,6 +67,21 @@ def duplicate_fingerprint(message_text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+
+def bare_place_repeat_key(message_text, places):
+    """Only deduplicate place-only pings; preserve all substantive updates."""
+    if len(places) != 1:
+        return None
+    text = unicodedata.normalize("NFKC", message_text or "").casefold()
+    place = unicodedata.normalize("NFKC", places[0]).casefold()
+    # Strip punctuation, symbols and emoji, but not additional words.
+    words = re.findall(r"[^\\W_]+", text, flags=re.UNICODE)
+    place_words = re.findall(r"[^\\W_]+", place, flags=re.UNICODE)
+    if words == place_words:
+        return place
+    return None
+
+
 def main():
     config = load_config()
     api_id = os.environ.get("TELEGRAM_API_ID", "").strip()
@@ -143,8 +158,9 @@ def main():
                  + "\n\n━━━━━━━━━━━━━━\n\n"
                  + "📢 <i>" + html.escape(source_name) + "</i>\n\n"
                  + "⚠️ Неофіційна інформація. Перевіряйте офіційні сповіщення.")
-        # No delay: only near-identical text is suppressed within 30 seconds.
+        # Deliver first place-only ping immediately; suppress repeats for 120 seconds.
         content_hash = duplicate_fingerprint(message_text) if not forward_everything else None
+        place_repeat_key = bare_place_repeat_key(message_text, result["places"]) if not forward_everything else None
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS recent_alert_content (
@@ -155,6 +171,10 @@ def main():
                     source_id BIGINT NOT NULL, message_id BIGINT NOT NULL,
                     chat_id BIGINT NOT NULL,
                     PRIMARY KEY(source_id, message_id, chat_id))""")
+                conn.execute("""CREATE TABLE IF NOT EXISTS recent_place_pings (
+                    chat_id BIGINT NOT NULL, place_key TEXT NOT NULL,
+                    first_seen DOUBLE PRECISION NOT NULL,
+                    PRIMARY KEY(chat_id, place_key))""")
                 for (chat_id,) in conn.execute("SELECT chat_id FROM subscribers WHERE active=TRUE"):
                     claimed = conn.execute("""INSERT INTO delivered_alerts
                         (source_id, message_id, chat_id) VALUES (%s,%s,%s)
@@ -164,6 +184,18 @@ def main():
                         if forward_everything:
                             print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
                         continue
+                    if place_repeat_key:
+                        now = time.time()
+                        row = conn.execute("""INSERT INTO recent_place_pings
+                            (chat_id, place_key, first_seen) VALUES (%s, %s, %s)
+                            ON CONFLICT (chat_id, place_key) DO UPDATE
+                            SET first_seen=EXCLUDED.first_seen
+                            WHERE recent_place_pings.first_seen < EXCLUDED.first_seen - 120
+                            RETURNING place_key""",
+                            (chat_id, place_repeat_key, now)).fetchone()
+                        if not row:
+                            print(f"PLACE PING duplicate suppressed: place={place_repeat_key}, subscriber={chat_id}", flush=True)
+                            continue
                     if content_hash:
                         # Atomic database claim protects against concurrent live/poll handlers.
                         now = time.time()
