@@ -62,6 +62,48 @@ def load_places():
     return tuple(sorted(items, key=lambda item: len(item[0]), reverse=True))
 
 
+
+# Forms that also mean Ukrainian people; require an explicit geographical phrase.
+UKRAINKA_AMBIGUOUS = {
+    "українки", "украинки", "українці", "украинке",
+    "українку", "украинку", "українкою", "украинкой",
+}
+UKRAINKA_PREPOSITIONS = {
+    "українки": r"(?:біля|коло|поблизу|до|від|з|із|зі|навколо|довкола)",
+    "украинки": r"(?:возле|около|вблизи|до|от|из|с|со)",
+    "українці": r"(?:в|у|на|по)",
+    "украинке": r"(?:в|на|по)",
+    "українку": r"(?:на|в|у|через)",
+    "украинку": r"(?:на|в|через)",
+    "українкою": r"(?:над|перед|за|під|між)",
+    "украинкой": r"(?:над|перед|за|под|между)",
+}
+UKRAINKA_GEO_PHRASE = re.compile(
+    r"(?:міст[оаі]|город[ае]?|н\\.?\\s*п\\.?|район[іе]?|"
+    r"напрям(?:ку|ок)?|направлени[июе]|курс(?:ом)?|летить|летит|"
+    r"бпла|бплa|шахед(?:и|ів|ов)?|дрон(?:и|ів|ов)?|вибух(?:и|ів)?|взрыв(?:ы|ов)?)",
+    re.UNICODE,
+)
+
+
+def ukrainka_is_geographical(text, match, alias):
+    """Disambiguate grammatical forms that can refer to people, not the town."""
+    before = text[max(0, match.start() - 70):match.start()]
+    after = text[match.end():match.end() + 50]
+    preposition = UKRAINKA_PREPOSITIONS.get(alias)
+    if preposition and re.search(r"(?:^|[^\\w])(?:" + preposition + r")\\s+$", before):
+        return True
+    # Explicit 'city of ...' is geographic even without a preposition.
+    if re.search(r"(?:^|[^\\w])(?:місто|міста|город|города|м\\.)\\s+$", before):
+        return True
+    # A direction/flight context is meaningful only if close to the name.
+    # Do not let unrelated mentions elsewhere in a long article trigger alerts.
+    near = before[-35:] + " " + after[:35]
+    return bool(UKRAINKA_GEO_PHRASE.search(near) and
+                re.search(r"(?:^|[^\\w])(?:напрям(?:ку|ок)?|направлени[июе]|курс(?:ом)?|летить|летит|бпла|шахед|дрон|вибух|взрыв)", near))
+
+
+
 def find_places(message: str, places=None):
     """Return unique canonical Ukrainian place names found in a message."""
     text = norm(message)
@@ -77,11 +119,8 @@ def find_places(message: str, places=None):
         if not match:
             continue
 
-        # "Українці" can mean residents of Ukraine or the locative of Українка.
-        # Require an immediately preceding place preposition for this form.
-        if canonical == "Українка" and alias == "українці":
-            prefix = text[max(0, match.start() - 12):match.start()]
-            if not re.search(r"(?:^|\\s)(?:в|у|на|по)\\s+$", prefix):
+        if canonical == "Українка" and alias in UKRAINKA_AMBIGUOUS:
+            if not ukrainka_is_geographical(text, match, alias):
                 continue
 
         if alias in AMBIGUOUS_NAMES:
