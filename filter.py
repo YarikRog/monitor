@@ -78,29 +78,13 @@ UKRAINKA_PREPOSITIONS = {
     "українкою": r"(?:над|перед|за|під|між)",
     "украинкой": r"(?:над|перед|за|под|между)",
 }
-UKRAINKA_GEO_PHRASE = re.compile(
-    r"(?:міст[оаі]|город[ае]?|н\\.?\\s*п\\.?|район[іе]?|"
-    r"напрям(?:ку|ок)?|направлени[июе]|курс(?:ом)?|летить|летит|"
-    r"бпла|бплa|шахед(?:и|ів|ов)?|дрон(?:и|ів|ов)?|вибух(?:и|ів)?|взрыв(?:ы|ов)?)",
-    re.UNICODE,
-)
-
-
 def ukrainka_is_geographical(text, match, alias):
-    """Disambiguate grammatical forms that can refer to people, not the town."""
+    """Require an adjacent geographic preposition or explicit city label."""
     before = text[max(0, match.start() - 70):match.start()]
-    after = text[match.end():match.end() + 50]
     preposition = UKRAINKA_PREPOSITIONS.get(alias)
     if preposition and re.search(r"(?:^|[^\\w])(?:" + preposition + r")\\s+$", before):
         return True
-    # Explicit 'city of ...' is geographic even without a preposition.
-    if re.search(r"(?:^|[^\\w])(?:місто|міста|город|города|м\\.)\\s+$", before):
-        return True
-    # A direction/flight context is meaningful only if close to the name.
-    # Do not let unrelated mentions elsewhere in a long article trigger alerts.
-    near = before[-35:] + " " + after[:35]
-    return bool(UKRAINKA_GEO_PHRASE.search(near) and
-                re.search(r"(?:^|[^\\w])(?:напрям(?:ку|ок)?|направлени[июе]|курс(?:ом)?|летить|летит|бпла|шахед|дрон|вибух|взрыв)", near))
+    return bool(re.search(r"(?:^|[^\\w])(?:місто|міста|город|города|м\\.)\\s+$", before))
 
 
 
