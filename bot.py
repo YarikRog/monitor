@@ -312,7 +312,15 @@ def main():
                 except Exception as exc:
                     print(f"POLL SETUP ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
 
+            # Heartbeat is written only after a full polling pass.
+            # Subscriber service checks its freshness without contacting Telegram.
+            with psycopg.connect(db_url, autocommit=True) as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS service_health (
+                    service TEXT PRIMARY KEY,
+                    last_ok TIMESTAMPTZ NOT NULL
+                )""")
             while True:
+                successful_sources = 0
                 for source, entity, source_id in channels:
                     try:
                         with psycopg.connect(db_url, autocommit=True) as conn:
@@ -338,10 +346,20 @@ def main():
                                     (msg.id, source_id)
                                 )
                             cursor = msg.id
+                        successful_sources += 1
                         if len(messages) == 100:
                             print(f"POLL BACKLOG: {source} batch=100", flush=True)
                     except Exception as exc:
                         print(f"POLL ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
+                # Do not mark a failed/partial pass healthy.
+                if channels and successful_sources == len(channels) and len(channels) == len(sources):
+                    try:
+                        with psycopg.connect(db_url, autocommit=True) as conn:
+                            conn.execute("""INSERT INTO service_health(service, last_ok)
+                                VALUES ('collector', NOW())
+                                ON CONFLICT(service) DO UPDATE SET last_ok=EXCLUDED.last_ok""")
+                    except psycopg.Error as exc:
+                        print(f"HEARTBEAT ERROR: {type(exc).__name__}", flush=True)
                 await asyncio.sleep(5)
 
         client.loop.run_until_complete(check_sources())
