@@ -16,6 +16,7 @@ from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
 from filter import filter_message
+from threat_classifier import classify_alert, WINDOW_SECONDS
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -158,12 +159,13 @@ def main():
                  + "\n\n━━━━━━━━━━━━━━\n\n"
                  + "📢 <i>" + html.escape(source_name) + "</i>\n\n"
                  + "⚠️ Неофіційна інформація. Перевіряйте офіційні сповіщення.")
-        # Per-place 120-second cooldown across source channels; official alerts bypass it.
+        # Unknown or changed situations are always delivered.
         content_hash = duplicate_fingerprint(message_text) if not forward_everything else None
-        cooldown_places = result["places"] if not forward_everything else []
-        # Never hide explicit alert/clear transitions.
-        if re.search(r"(?<!\\w)(?:тривога|тревога|відбій|отбой|скасування|отмена)(?!\\w)", message_text.casefold()):
-            cooldown_places = []
+        alert_type = classify_alert(message_text) if not forward_everything else None
+        cooldown_key = (
+            result["places"][0] + "|" + alert_type
+            if alert_type and len(result["places"]) == 1 else None
+        )
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS recent_alert_content (
@@ -187,21 +189,18 @@ def main():
                         if forward_everything:
                             print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
                         continue
-                    if cooldown_places:
+                    if cooldown_key:
                         now = time.time()
-                        recent = conn.execute("""SELECT place_key FROM recent_place_pings
-                            WHERE chat_id=%s AND place_key = ANY(%s)
-                            AND first_seen >= %s""",
-                            (chat_id, cooldown_places, now - 120)).fetchall()
-                        if len(recent) == len(cooldown_places):
-                            print(f"PLACE COOLDOWN suppressed: places={cooldown_places}, subscriber={chat_id}", flush=True)
+                        row = conn.execute("""INSERT INTO recent_place_pings
+                            (chat_id, place_key, first_seen) VALUES (%s, %s, %s)
+                            ON CONFLICT (chat_id, place_key) DO UPDATE
+                            SET first_seen=EXCLUDED.first_seen
+                            WHERE recent_place_pings.first_seen < EXCLUDED.first_seen - %s
+                            RETURNING place_key""",
+                            (chat_id, cooldown_key, now, WINDOW_SECONDS)).fetchone()
+                        if not row:
+                            print(f"THREAT DUPLICATE suppressed: key={cooldown_key}, subscriber={chat_id}", flush=True)
                             continue
-                        for place in cooldown_places:
-                            conn.execute("""INSERT INTO recent_place_pings
-                                (chat_id, place_key, first_seen) VALUES (%s, %s, %s)
-                                ON CONFLICT (chat_id, place_key) DO UPDATE
-                                SET first_seen=EXCLUDED.first_seen""",
-                                (chat_id, place, now))
                     if content_hash:
                         # Atomic database claim protects against concurrent live/poll handlers.
                         now = time.time()
