@@ -131,6 +131,32 @@ def check_collector_health(conn, was_unhealthy):
     return unhealthy
 
 
+
+def delete_expired_startup_notices(conn):
+    """Delete only recorded startup messages; keep all other admin alerts."""
+    try:
+        rows = conn.execute("""SELECT chat_id, message_id
+            FROM startup_notice_deletions
+            WHERE delete_after <= NOW()
+            ORDER BY delete_after LIMIT 30""").fetchall()
+    except psycopg.errors.UndefinedTable:
+        return
+    for chat_id, message_id in rows:
+        try:
+            api("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+        except urllib.error.HTTPError as exc:
+            # Telegram may reject already deleted or too-old messages.
+            if exc.code != 400:
+                print(f"STARTUP DELETE ERROR: HTTP {exc.code}", flush=True)
+                continue
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError) as exc:
+            print(f"STARTUP DELETE ERROR: {type(exc).__name__}", flush=True)
+            continue
+        conn.execute("""DELETE FROM startup_notice_deletions
+            WHERE chat_id=%s AND message_id=%s""", (chat_id, message_id))
+
+
+
 def main():
     missing = [name for name in ("BOT_TOKEN", "DATABASE_URL") if not os.environ.get(name, "").strip()]
     if missing:
@@ -157,9 +183,13 @@ def main():
             print("ADMIN NOTICE startup suppressed: recent notification exists", flush=True)
         last_error_notice = 0.0
         last_health_check = time.monotonic()
+        last_notice_cleanup = 0.0
         collector_unhealthy = None
         while True:
             try:
+                if time.monotonic() - last_notice_cleanup >= 15:
+                    delete_expired_startup_notices(conn)
+                    last_notice_cleanup = time.monotonic()
                 if time.monotonic() - last_health_check >= 600:
                     collector_unhealthy = check_collector_health(conn, collector_unhealthy)
                     last_health_check = time.monotonic()
