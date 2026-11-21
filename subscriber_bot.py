@@ -9,6 +9,7 @@ import urllib.request
 import psycopg
 
 from filter import filter_message
+from admin_notifications import notify_admin
 
 NOTICE = ("Важливо: бот передає повідомлення з неофіційних джерел. "
           "Відсутність повідомлень не означає відсутність небезпеки. "
@@ -120,6 +121,8 @@ def main():
         row = conn.execute("SELECT value FROM bot_state WHERE key='update_offset'").fetchone()
         offset = row[0] if row else None
         print("Бот підписок запущено.", flush=True)
+        notify_admin("✅ 🤖 Обухів Монітор: бот підписок запущено на Railway.")
+        last_error_notice = 0.0
         while True:
             try:
                 updates = api("getUpdates", {
@@ -137,6 +140,12 @@ def main():
                         """, (offset,))
             except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError, psycopg.Error) as exc:
                 print(f"Subscriber bot: {type(exc).__name__}: {exc}", flush=True)
+                error_text = str(exc).casefold()
+                # During deploy two polling instances may overlap briefly.
+                conflict = "409" in error_text or "conflict" in error_text
+                if not conflict and time.monotonic() - last_error_notice > 300:
+                    notify_admin("❌ 🤖 Помилка бота підписок: " + type(exc).__name__ + ". Перевірте логи Railway.")
+                    last_error_notice = time.monotonic()
                 time.sleep(5)
 
 
