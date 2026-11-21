@@ -44,6 +44,15 @@ def initialize(conn):
                 value BIGINT NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS alert_hearts (
+                chat_id BIGINT NOT NULL,
+                message_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY(chat_id, message_id, user_id)
+            )
+        """)
         # One-time migration: restore subscribers who previously used /stop.
         migrated = conn.execute("SELECT 1 FROM bot_state WHERE key = %s", ("stop_removed_v1",)).fetchone()
         if not migrated:
@@ -77,7 +86,10 @@ def process(conn, update):
         reply = (f"📊 Статистика бота\n\n"
                  f"👥 Всього користувачів: {total}\n"
                  f"✅ Активні підписки: {active}\n"
-                 f"📭 Неактивні підписки: {total - active}")
+                 f"📭 Неактивні підписки: {total - active}\\n\\n"
+                 f"❤️ Всього вподобань: {hearts_total}\\n"
+                 f"👤 Користувачів з вподобаннями: {hearts_users}\\n"
+                 f"❤️ За 7 днів: {hearts_week}")
     elif command == "/testfilter":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
         if not row or not row[0]:
@@ -108,6 +120,45 @@ def process(conn, update):
     if is_admin:
         payload["reply_markup"] = json.dumps({"keyboard": [[{"text": "📊 Статистика"}]], "resize_keyboard": True})
     api("sendMessage", payload)
+
+
+
+def process_heart(conn, callback):
+    callback_id = callback.get("id")
+    if not callback_id:
+        return
+    message = callback.get("message") or {}
+    chat = message.get("chat") or {}
+    user = callback.get("from") or {}
+    chat_id, message_id, user_id = chat.get("id"), message.get("message_id"), user.get("id")
+    if callback.get("data") != "heart" or chat.get("type") != "private" or not all(
+        isinstance(v, int) for v in (chat_id, message_id, user_id)
+    ) or chat_id != user_id:
+        api("answerCallbackQuery", {"callback_query_id": callback_id})
+        return
+    added = conn.execute("""
+        INSERT INTO alert_hearts(chat_id, message_id, user_id)
+        VALUES (%s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1
+    """, (chat_id, message_id, user_id)).fetchone()
+    api("answerCallbackQuery", {
+        "callback_query_id": callback_id,
+        "text": "❤️ Дякуємо!" if added else "❤️ Вже враховано",
+    })
+    # The source link remains intact; each private chat has one recipient.
+    if added:
+        markup = message.get("reply_markup") or {}
+        rows = markup.get("inline_keyboard") or []
+        for row in rows:
+            for button in row:
+                if button.get("callback_data") == "heart":
+                    button["text"] = "❤️ 1"
+        try:
+            api("editMessageReplyMarkup", {
+                "chat_id": chat_id, "message_id": message_id,
+                "reply_markup": json.dumps({"inline_keyboard": rows}, ensure_ascii=False),
+            })
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, RuntimeError, ValueError) as exc:
+            print(f"HEART MARKUP ERROR: {type(exc).__name__}", flush=True)
 
 
 
@@ -196,10 +247,13 @@ def main():
                 updates = api("getUpdates", {
                     "timeout": 25,
                     **({"offset": offset} if offset is not None else {}),
-                    "allowed_updates": json.dumps(["message"]),
+                    "allowed_updates": json.dumps(["message", "callback_query"]),
                 })
                 for update in updates:
-                    process(conn, update)
+                    if "callback_query" in update:
+                        process_heart(conn, update["callback_query"])
+                    else:
+                        process(conn, update)
                     offset = update["update_id"] + 1
                     with conn.transaction():
                         conn.execute("""
