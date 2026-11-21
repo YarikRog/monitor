@@ -219,13 +219,13 @@ def main():
                             continue
                     try:
                         payload = {"chat_id": chat_id, "text": alert, "parse_mode": "HTML"}
+                        keyboard = []
                         if source_link:
-                            payload["reply_markup"] = json.dumps({
-                                "inline_keyboard": [[{
-                                    "text": "🔗 Переглянути джерело",
-                                    "url": source_link,
-                                }]]
-                            }, ensure_ascii=False)
+                            keyboard.append([{"text": "🔗 Переглянути джерело", "url": source_link}])
+                        keyboard.append([{"text": "❤️", "callback_data": "heart"}])
+                        payload["reply_markup"] = json.dumps(
+                            {"inline_keyboard": keyboard}, ensure_ascii=False
+                        )
                         data = urllib.parse.urlencode(payload).encode()
                         req = urllib.request.Request(
                             "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
