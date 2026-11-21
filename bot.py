@@ -17,6 +17,7 @@ from telethon.sessions import StringSession
 
 from filter import filter_message
 from threat_classifier import classify_alert, WINDOW_SECONDS
+from admin_notifications import notify_admin
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -235,6 +236,7 @@ def main():
                         print(f"Alert delivery failed: source={event.chat_id}, id={event.id}, error={type(exc).__name__}", flush=True)
         except psycopg.Error as exc:
             print("Database error: " + type(exc).__name__, flush=True)
+            notify_admin("❌ 📡 Помилка бази даних моніторингу: " + type(exc).__name__ + ". Перевірте логи Railway.")
 
     print(f"Мониторинг запускается. Источников: {len(sources)}")
     for source in sources:
@@ -342,8 +344,9 @@ def main():
                         print(f"POLL ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
                 await asyncio.sleep(5)
 
-        client.loop.create_task(poll_missed_messages())
         client.loop.run_until_complete(check_sources())
+        notify_admin("✅ 📡 Обухів Монітор: моніторинг підключено до Telegram на Railway. Перевірка джерел завершена.")
+        client.loop.create_task(poll_missed_messages())
         client.loop.run_until_complete(audit_recent_messages())
         client.run_until_disconnected()
 
