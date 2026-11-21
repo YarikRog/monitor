@@ -110,6 +110,27 @@ def process(conn, update):
     api("sendMessage", payload)
 
 
+
+def check_collector_health(conn, was_unhealthy):
+    """Check collector's database heartbeat; notify only admin on state changes."""
+    try:
+        row = conn.execute("""
+            SELECT EXTRACT(EPOCH FROM (NOW() - last_ok))
+            FROM service_health WHERE service='collector'
+        """).fetchone()
+        unhealthy = not row or row[0] is None or row[0] > 180
+    except psycopg.Error as exc:
+        # Missing heartbeat table is an unhealthy state, not a process crash.
+        print(f"HEALTH CHECK ERROR: {type(exc).__name__}", flush=True)
+        unhealthy = True
+
+    if unhealthy and not was_unhealthy:
+        notify_admin("❌ 📡 Моніторинг не підтверджує роботу: немає свіжої перевірки джерел понад 3 хвилини. Перевірте Collector у Railway.")
+    elif not unhealthy and was_unhealthy:
+        notify_admin("✅ 📡 Моніторинг відновив роботу: перевірка джерел знову проходить.")
+    return unhealthy
+
+
 def main():
     missing = [name for name in ("BOT_TOKEN", "DATABASE_URL") if not os.environ.get(name, "").strip()]
     if missing:
@@ -123,8 +144,13 @@ def main():
         print("Бот підписок запущено.", flush=True)
         notify_admin("✅ 🤖 Обухів Монітор: бот підписок запущено на Railway.")
         last_error_notice = 0.0
+        last_health_check = time.monotonic()
+        collector_unhealthy = None
         while True:
             try:
+                if time.monotonic() - last_health_check >= 600:
+                    collector_unhealthy = check_collector_health(conn, collector_unhealthy)
+                    last_health_check = time.monotonic()
                 updates = api("getUpdates", {
                     "timeout": 25,
                     **({"offset": offset} if offset is not None else {}),
