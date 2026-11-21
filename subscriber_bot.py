@@ -9,7 +9,7 @@ import urllib.request
 import psycopg
 
 from filter import filter_message
-from admin_notifications import notify_admin
+from admin_notifications import notify_admin, notify_startup
 
 NOTICE = ("Важливо: бот передає повідомлення з неофіційних джерел. "
           "Відсутність повідомлень не означає відсутність небезпеки. "
@@ -152,7 +152,7 @@ def main():
             RETURNING value
         """, (int(time.time()),)).fetchone()
         if startup_claim:
-            notify_admin("✅ 🤖 Обухів Монітор: бот підписок запущено на Railway.")
+            notify_startup("✅ 🤖 Обухів Монітор: бот підписок запущено на Railway.")
         else:
             print("ADMIN NOTICE startup suppressed: recent notification exists", flush=True)
         last_error_notice = 0.0
