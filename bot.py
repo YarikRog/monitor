@@ -17,7 +17,7 @@ from telethon.sessions import StringSession
 
 from filter import filter_message
 from threat_classifier import classify_alert, WINDOW_SECONDS
-from admin_notifications import notify_admin
+from admin_notifications import notify_admin, notify_startup
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -363,7 +363,7 @@ def main():
                 await asyncio.sleep(5)
 
         client.loop.run_until_complete(check_sources())
-        notify_admin("✅ 📡 Обухів Монітор: моніторинг підключено до Telegram на Railway. Перевірка джерел завершена.")
+        notify_startup("✅ 📡 Обухів Монітор: моніторинг підключено до Telegram на Railway. Перевірка джерел завершена.")
         client.loop.create_task(poll_missed_messages())
         client.loop.run_until_complete(audit_recent_messages())
         client.run_until_disconnected()
