@@ -142,7 +142,19 @@ def main():
         row = conn.execute("SELECT value FROM bot_state WHERE key='update_offset'").fetchone()
         offset = row[0] if row else None
         print("Бот підписок запущено.", flush=True)
-        notify_admin("✅ 🤖 Обухів Монітор: бот підписок запущено на Railway.")
+        # Railway can briefly start two instances during deployment.
+        # Atomically allow one startup notification per 5 minutes across instances.
+        startup_claim = conn.execute("""
+            INSERT INTO bot_state(key, value)
+            VALUES ('subscriber_startup_notice_at', %s)
+            ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value
+            WHERE bot_state.value <= EXCLUDED.value - 300
+            RETURNING value
+        """, (int(time.time()),)).fetchone()
+        if startup_claim:
+            notify_admin("✅ 🤖 Обухів Монітор: бот підписок запущено на Railway.")
+        else:
+            print("ADMIN NOTICE startup suppressed: recent notification exists", flush=True)
         last_error_notice = 0.0
         last_health_check = time.monotonic()
         collector_unhealthy = None
