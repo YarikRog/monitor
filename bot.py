@@ -147,17 +147,28 @@ def main():
             notify_admin("❌ 📢 Канал не підключено: перевірте ALERT_CHANNEL та права бота.")
 
 
-    # Observability only: logging failures must never block live alerts.
-    def record_filter_decision(source_id, message_id, decision, places=(), detail=None):
+    # Diagnostic storage only: failures must never block alert delivery.
+    def record_filter_decision(source_id, message_id, decision, places=(), detail=None, message_text=None):
         try:
             with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as log_conn:
                 log_conn.execute("""INSERT INTO filter_decisions
-                    (source_id, message_id, decision, places, detail)
-                    VALUES (%s, %s, %s, %s, %s)
-                    ON CONFLICT (source_id, message_id, decision) DO NOTHING""",
-                    (source_id, message_id, decision, list(places), detail))
+                    (source_id, message_id, decision, places, detail, message_text)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (source_id, message_id, decision) DO UPDATE
+                    SET message_text = COALESCE(filter_decisions.message_text, EXCLUDED.message_text)""",
+                    (source_id, message_id, decision, list(places), detail,
+                     (message_text or "")[:10000]))
         except Exception as exc:
             print(f"FILTER LOG ERROR: {type(exc).__name__}", flush=True)
+
+    def prune_filter_journal():
+        try:
+            with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as log_conn:
+                log_conn.execute(
+                    "DELETE FROM filter_decisions WHERE created_at < NOW() - INTERVAL '7 days'")
+            print("FILTER JOURNAL RETENTION OK: 7 days", flush=True)
+        except Exception as exc:
+            print(f"FILTER JOURNAL RETENTION ERROR: {type(exc).__name__}", flush=True)
 
     try:
         with psycopg.connect(db_url, autocommit=True, connect_timeout=10) as log_conn:
@@ -167,10 +178,13 @@ def main():
                 decision TEXT NOT NULL,
                 places TEXT[] NOT NULL DEFAULT '{}',
                 detail TEXT,
+                message_text TEXT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 PRIMARY KEY(source_id, message_id, decision)
             )""")
+            log_conn.execute("ALTER TABLE filter_decisions ADD COLUMN IF NOT EXISTS message_text TEXT")
         print("FILTER JOURNAL OK", flush=True)
+        prune_filter_journal()
     except Exception as exc:
         print(f"FILTER JOURNAL INIT ERROR: {type(exc).__name__}", flush=True)
 
@@ -185,17 +199,17 @@ def main():
             # The channel publishes map/photo posts alongside text alerts.
             # Forward only standalone text posts, never photo captions or media.
             if getattr(event, "media", None) or not message_text.strip():
-                record_filter_decision(event.chat_id, event.id, "ignored_media_or_empty")
+                record_filter_decision(event.chat_id, event.id, "ignored_media_or_empty", message_text=message_text)
                 print(f"SKIP airalarm media/empty: id={event.id}", flush=True)
                 return
         result = {"matched": True, "places": []} if forward_everything else filter_message(message_text)
         if not result["matched"]:
-            record_filter_decision(event.chat_id, event.id, "no_place_match")
+            record_filter_decision(event.chat_id, event.id, "no_place_match", message_text=message_text)
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
             return
 
         record_filter_decision(event.chat_id, event.id, "matched", result["places"],
-                               "forward_all" if forward_everything else "geographic")
+                               "forward_all" if forward_everything else "geographic", message_text=message_text)
 
         source_name = getattr(chat, "title", None) or getattr(chat, "username", None)
         source_name = source_name or str(event.chat_id)
@@ -257,7 +271,7 @@ def main():
                             (event.chat_id, event.id, chat_id)).fetchone()
                         if not claimed:
                             if is_channel:
-                                record_filter_decision(event.chat_id, event.id, "already_processed", result["places"])
+                                record_filter_decision(event.chat_id, event.id, "already_processed", result["places"], message_text=message_text)
                             if forward_everything:
                                 print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
                             continue
@@ -272,7 +286,7 @@ def main():
                                 (chat_id, cooldown_key, now, WINDOW_SECONDS)).fetchone()
                             if not row:
                                 if is_channel:
-                                    record_filter_decision(event.chat_id, event.id, "suppressed_cooldown", result["places"])
+                                    record_filter_decision(event.chat_id, event.id, "suppressed_cooldown", result["places"], message_text=message_text)
                                 print(f"THREAT DUPLICATE suppressed: key={cooldown_key}, subscriber={chat_id}", flush=True)
                                 continue
                         if content_hash:
@@ -289,7 +303,7 @@ def main():
                                 (chat_id, content_hash, event.chat_id, now)).fetchone()
                             if not row:
                                 if is_channel:
-                                    record_filter_decision(event.chat_id, event.id, "suppressed_same_content", result["places"])
+                                    record_filter_decision(event.chat_id, event.id, "suppressed_same_content", result["places"], message_text=message_text)
                                 print(f"CONTENT DUPLICATE suppressed: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
                                 continue
                         try:
@@ -308,11 +322,11 @@ def main():
                             await __import__("asyncio").to_thread(
                                 lambda: urllib.request.urlopen(req, timeout=20).close())
                             if is_channel:
-                                record_filter_decision(event.chat_id, event.id, "channel_sent", result["places"])
+                                record_filter_decision(event.chat_id, event.id, "channel_sent", result["places"], message_text=message_text)
                             print(f"Alert sent: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
                         except Exception as exc:
                             if is_channel:
-                                record_filter_decision(event.chat_id, event.id, "channel_send_failed", result["places"], type(exc).__name__)
+                                record_filter_decision(event.chat_id, event.id, "channel_send_failed", result["places"], type(exc).__name__, message_text=message_text)
                             print(f"Alert delivery failed: source={event.chat_id}, id={event.id}, error={type(exc).__name__}", flush=True)
                             raise
         except psycopg.Error as exc:
@@ -400,7 +414,11 @@ def main():
                     service TEXT PRIMARY KEY,
                     last_ok TIMESTAMPTZ NOT NULL
                 )""")
+            last_journal_prune = time.monotonic()
             while True:
+                if time.monotonic() - last_journal_prune >= 86400:
+                    prune_filter_journal()
+                    last_journal_prune = time.monotonic()
                 successful_sources = 0
                 for source, entity, source_id in channels:
                     try:
