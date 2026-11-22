@@ -82,9 +82,9 @@ def ukrainka_is_geographical(text, match, alias):
     """Require an adjacent geographic preposition or explicit city label."""
     before = text[max(0, match.start() - 70):match.start()]
     preposition = UKRAINKA_PREPOSITIONS.get(alias)
-    if preposition and re.search(r"(?:^|[^\\w])(?:" + preposition + r")\\s+$", before):
+    if preposition and re.search(r"(?:^|[^\w])(?:" + preposition + r")\s+$", before):
         return True
-    return bool(re.search(r"(?:^|[^\\w])(?:місто|міста|город|города|м\\.)\\s+$", before))
+    return bool(re.search(r"(?:^|[^\w])(?:місто|міста|город|города|м\.)\s+$", before))
 
 
 
