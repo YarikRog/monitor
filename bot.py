@@ -258,7 +258,8 @@ def main():
                         keyboard = []
                         if source_link:
                             keyboard.append([{"text": "🔗 Переглянути джерело", "url": source_link}])
-                        if not is_channel:\n                        keyboard.append([{"text": "❤️", "callback_data": "heart"}])
+                        if not is_channel:
+                            keyboard.append([{"text": "❤️", "callback_data": "heart"}])
                         payload["reply_markup"] = json.dumps(
                             {"inline_keyboard": keyboard}, ensure_ascii=False
                         )
