@@ -125,6 +125,28 @@ def main():
 
     forward_all_username = os.environ.get("FORWARD_ALL_CHANNEL", "").strip().lstrip("@").casefold()
 
+    # Resolve channel username to numeric chat ID once. Dedup tables use BIGINT.
+    channel_target = None
+    channel_setting = os.environ.get("ALERT_CHANNEL", "").strip()
+    if channel_setting:
+        try:
+            if not (channel_setting.startswith("@") or channel_setting.lstrip("-").isdigit()):
+                raise ValueError("ALERT_CHANNEL must be @username or numeric chat ID")
+            request = urllib.request.Request(
+                "https://api.telegram.org/bot" + token + "/getChat",
+                data=urllib.parse.urlencode({"chat_id": channel_setting}).encode("utf-8"),
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                channel_info = json.load(response)
+            if not channel_info.get("ok") or channel_info["result"].get("type") != "channel":
+                raise ValueError("ALERT_CHANNEL is not an accessible Telegram channel")
+            channel_target = int(channel_info["result"]["id"])
+            print(f"CHANNEL TARGET OK: {channel_target}", flush=True)
+        except Exception as exc:
+            print(f"CHANNEL TARGET ERROR: {type(exc).__name__}; channel disabled", flush=True)
+            notify_admin("❌ 📢 Канал не підключено: перевірте ALERT_CHANNEL та права бота.")
+
+
     @client.on(events.NewMessage(chats=sources))
     async def handle_new_message(event):
         message_text = event.raw_text or ""
@@ -191,10 +213,6 @@ def main():
                 # Optional channel publication: one Bot API send per source post,
                 # independent of the number of channel subscribers.
                 # Keep existing private delivery until the migration is confirmed.
-                channel_target = os.environ.get("ALERT_CHANNEL", "").strip()
-                if channel_target and not (channel_target.startswith("@") or channel_target.lstrip("-").isdigit()):
-                    print("ALERT_CHANNEL invalid: use @username or numeric chat ID", flush=True)
-                    channel_target = ""
                 targets = [(chat_id, False) for (chat_id,) in conn.execute(
                     "SELECT chat_id FROM subscribers WHERE active=TRUE")]
                 if channel_target:
