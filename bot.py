@@ -188,7 +188,18 @@ def main():
                     chat_id BIGINT NOT NULL, place_key TEXT NOT NULL,
                     first_seen DOUBLE PRECISION NOT NULL,
                     PRIMARY KEY(chat_id, place_key))""")
-                for (chat_id,) in conn.execute("SELECT chat_id FROM subscribers WHERE active=TRUE"):
+                # Optional channel publication: one Bot API send per source post,
+                # independent of the number of channel subscribers.
+                # Keep existing private delivery until the migration is confirmed.
+                channel_target = os.environ.get("ALERT_CHANNEL", "").strip()
+                if channel_target and not (channel_target.startswith("@") or channel_target.lstrip("-").isdigit()):
+                    print("ALERT_CHANNEL invalid: use @username or numeric chat ID", flush=True)
+                    channel_target = ""
+                targets = [(chat_id, False) for (chat_id,) in conn.execute(
+                    "SELECT chat_id FROM subscribers WHERE active=TRUE")]
+                if channel_target:
+                    targets.insert(0, (channel_target, True))
+                for chat_id, is_channel in targets:
                     claimed = conn.execute("""INSERT INTO delivered_alerts
                         (source_id, message_id, chat_id) VALUES (%s,%s,%s)
                         ON CONFLICT DO NOTHING RETURNING chat_id""",
@@ -229,7 +240,7 @@ def main():
                         keyboard = []
                         if source_link:
                             keyboard.append([{"text": "🔗 Переглянути джерело", "url": source_link}])
-                        keyboard.append([{"text": "❤️", "callback_data": "heart"}])
+                        if not is_channel:\n                        keyboard.append([{"text": "❤️", "callback_data": "heart"}])
                         payload["reply_markup"] = json.dumps(
                             {"inline_keyboard": keyboard}, ensure_ascii=False
                         )
@@ -248,7 +259,7 @@ def main():
     print(f"Мониторинг запускается. Источников: {len(sources)}")
     for source in sources:
         print(f" - {source}")
-    print("Режим рассылки: совпадения отправляются активным подписчикам.")
+    print("Режим рассылки: активные подписчики + канал, если задан ALERT_CHANNEL.")
     if forward_all_username:
         print(f"Без геофильтра: @{forward_all_username}", flush=True)
 
