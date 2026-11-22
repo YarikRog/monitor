@@ -83,12 +83,17 @@ def process(conn, update):
                  "🛡️ Бережіть себе та близьких!")
     elif is_admin and (text == "📊 Статистика" or command == "/admin"):
         total, active = conn.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE active) FROM subscribers").fetchone()
+        hearts_total, hearts_users, hearts_week = conn.execute("""
+            SELECT COUNT(*), COUNT(DISTINCT user_id),
+                   COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')
+            FROM alert_hearts
+        """).fetchone()
         reply = (f"📊 Статистика бота\n\n"
                  f"👥 Всього користувачів: {total}\n"
                  f"✅ Активні підписки: {active}\n"
-                 f"📭 Неактивні підписки: {total - active}\\n\\n"
-                 f"❤️ Всього вподобань: {hearts_total}\\n"
-                 f"👤 Користувачів з вподобаннями: {hearts_users}\\n"
+                 f"📭 Неактивні підписки: {total - active}\n\n"
+                 f"❤️ Всього вподобань: {hearts_total}\n"
+                 f"👤 Користувачів з вподобаннями: {hearts_users}\n"
                  f"❤️ За 7 днів: {hearts_week}")
     elif command == "/testfilter":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
