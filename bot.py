@@ -250,69 +250,71 @@ def main():
                 if channel_target:
                     targets.insert(0, (channel_target, True))
                 for chat_id, is_channel in targets:
-                    claimed = conn.execute("""INSERT INTO delivered_alerts
-                        (source_id, message_id, chat_id) VALUES (%s,%s,%s)
-                        ON CONFLICT DO NOTHING RETURNING chat_id""",
-                        (event.chat_id, event.id, chat_id)).fetchone()
-                    if not claimed:
-                        if is_channel:
-                            record_filter_decision(event.chat_id, event.id, "already_processed", result["places"])
-                        if forward_everything:
-                            print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
-                        continue
-                    if cooldown_key:
-                        now = time.time()
-                        row = conn.execute("""INSERT INTO recent_place_pings
-                            (chat_id, place_key, first_seen) VALUES (%s, %s, %s)
-                            ON CONFLICT (chat_id, place_key) DO UPDATE
-                            SET first_seen=EXCLUDED.first_seen
-                            WHERE recent_place_pings.first_seen < EXCLUDED.first_seen - %s
-                            RETURNING place_key""",
-                            (chat_id, cooldown_key, now, WINDOW_SECONDS)).fetchone()
-                        if not row:
+                    with conn.transaction():
+                        claimed = conn.execute("""INSERT INTO delivered_alerts
+                            (source_id, message_id, chat_id) VALUES (%s,%s,%s)
+                            ON CONFLICT DO NOTHING RETURNING chat_id""",
+                            (event.chat_id, event.id, chat_id)).fetchone()
+                        if not claimed:
                             if is_channel:
-                                record_filter_decision(event.chat_id, event.id, "suppressed_cooldown", result["places"])
-                            print(f"THREAT DUPLICATE suppressed: key={cooldown_key}, subscriber={chat_id}", flush=True)
+                                record_filter_decision(event.chat_id, event.id, "already_processed", result["places"])
+                            if forward_everything:
+                                print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
                             continue
-                    if content_hash:
-                        # Atomic database claim protects against concurrent live/poll handlers.
-                        now = time.time()
-                        row = conn.execute("""INSERT INTO recent_alert_content
-                            (chat_id, content_hash, source_id, first_seen)
-                            VALUES (%s, %s, %s, %s)
-                            ON CONFLICT (chat_id, content_hash) DO UPDATE
-                            SET source_id=EXCLUDED.source_id,
-                                first_seen=EXCLUDED.first_seen
-                            WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 90
-                            RETURNING source_id""",
-                            (chat_id, content_hash, event.chat_id, now)).fetchone()
-                        if not row:
+                        if cooldown_key:
+                            now = time.time()
+                            row = conn.execute("""INSERT INTO recent_place_pings
+                                (chat_id, place_key, first_seen) VALUES (%s, %s, %s)
+                                ON CONFLICT (chat_id, place_key) DO UPDATE
+                                SET first_seen=EXCLUDED.first_seen
+                                WHERE recent_place_pings.first_seen < EXCLUDED.first_seen - %s
+                                RETURNING place_key""",
+                                (chat_id, cooldown_key, now, WINDOW_SECONDS)).fetchone()
+                            if not row:
+                                if is_channel:
+                                    record_filter_decision(event.chat_id, event.id, "suppressed_cooldown", result["places"])
+                                print(f"THREAT DUPLICATE suppressed: key={cooldown_key}, subscriber={chat_id}", flush=True)
+                                continue
+                        if content_hash:
+                            # Atomic database claim protects against concurrent live/poll handlers.
+                            now = time.time()
+                            row = conn.execute("""INSERT INTO recent_alert_content
+                                (chat_id, content_hash, source_id, first_seen)
+                                VALUES (%s, %s, %s, %s)
+                                ON CONFLICT (chat_id, content_hash) DO UPDATE
+                                SET source_id=EXCLUDED.source_id,
+                                    first_seen=EXCLUDED.first_seen
+                                WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 90
+                                RETURNING source_id""",
+                                (chat_id, content_hash, event.chat_id, now)).fetchone()
+                            if not row:
+                                if is_channel:
+                                    record_filter_decision(event.chat_id, event.id, "suppressed_same_content", result["places"])
+                                print(f"CONTENT DUPLICATE suppressed: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
+                                continue
+                        try:
+                            payload = {"chat_id": chat_id, "text": alert, "parse_mode": "HTML"}
+                            keyboard = []
+                            if source_link:
+                                keyboard.append([{"text": "🔗 Переглянути джерело", "url": source_link}])
+                            if not is_channel:
+                                keyboard.append([{"text": "❤️", "callback_data": "heart"}])
+                            payload["reply_markup"] = json.dumps(
+                                {"inline_keyboard": keyboard}, ensure_ascii=False
+                            )
+                            data = urllib.parse.urlencode(payload).encode()
+                            req = urllib.request.Request(
+                                "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
+                            await __import__("asyncio").to_thread(
+                                lambda: urllib.request.urlopen(req, timeout=20).close())
                             if is_channel:
-                                record_filter_decision(event.chat_id, event.id, "suppressed_same_content", result["places"])
-                            print(f"CONTENT DUPLICATE suppressed: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
-                            continue
-                    try:
-                        payload = {"chat_id": chat_id, "text": alert, "parse_mode": "HTML"}
-                        keyboard = []
-                        if source_link:
-                            keyboard.append([{"text": "🔗 Переглянути джерело", "url": source_link}])
-                        if not is_channel:
-                            keyboard.append([{"text": "❤️", "callback_data": "heart"}])
-                        payload["reply_markup"] = json.dumps(
-                            {"inline_keyboard": keyboard}, ensure_ascii=False
-                        )
-                        data = urllib.parse.urlencode(payload).encode()
-                        req = urllib.request.Request(
-                            "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
-                        await __import__("asyncio").to_thread(
-                            lambda: urllib.request.urlopen(req, timeout=20).close())
-                        if is_channel:
-                            record_filter_decision(event.chat_id, event.id, "channel_sent", result["places"])
-                        print(f"Alert sent: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
-                    except Exception as exc:
-                        if is_channel:
-                            record_filter_decision(event.chat_id, event.id, "channel_send_failed", result["places"], type(exc).__name__)
-                        print(f"Alert delivery failed: source={event.chat_id}, id={event.id}, error={type(exc).__name__}", flush=True)
+                                record_filter_decision(event.chat_id, event.id, "channel_sent", result["places"])
+                            print(f"Alert sent: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
+                        except Exception as exc:
+                            if is_channel:
+                                record_filter_decision(event.chat_id, event.id, "channel_send_failed", result["places"], type(exc).__name__)
+                            print(f"Alert delivery failed: source={event.chat_id}, id={event.id}, error={type(exc).__name__}", flush=True)
+                            raise
         except psycopg.Error as exc:
             print("Database error: " + type(exc).__name__, flush=True)
             notify_admin("❌ 📡 Помилка бази даних моніторингу: " + type(exc).__name__ + ". Перевірте логи Railway.")
@@ -444,7 +446,8 @@ def main():
         client.loop.run_until_complete(check_sources())
         notify_startup("✅ 📡 Обухів Монітор: моніторинг підключено до Telegram на Railway. Перевірка джерел завершена.")
         client.loop.create_task(poll_missed_messages())
-        client.loop.run_until_complete(audit_recent_messages())
+        if os.environ.get("RUN_STARTUP_AUDIT", "").strip() == "1":
+            client.loop.run_until_complete(audit_recent_messages())
         client.run_until_disconnected()
 
 
