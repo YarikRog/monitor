@@ -79,9 +79,9 @@ def process(conn, update):
         try:
             api("sendMessage", {
                 "chat_id": channel,
-                "text": ("🧪 ТЕСТОВЕ ПОВІДОМЛЕННЯ\\n\\n"
-                         "Перевірка публікації повідомлень у каналі «Обухів | Монітор».\\n\\n"
-                         "✅ Це лише технічний тест. Реальної загрози немає.").replace("\\\\n", "\\n"),
+                "text": ("🧪 ТЕСТОВЕ ПОВІДОМЛЕННЯ\n\n"
+                         "Перевірка публікації повідомлень у каналі «Обухів | Монітор».\n\n"
+                         "✅ Це лише технічний тест. Реальної загрози немає."),
             })
         except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError) as exc:
             print(f"CHANNEL TEST ERROR: {type(exc).__name__}", flush=True)
