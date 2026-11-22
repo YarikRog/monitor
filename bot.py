@@ -53,17 +53,24 @@ def get_sources(config):
 
 
 def duplicate_fingerprint(message_text):
-    """Conservative cross-channel deduplication; never suppress alarm changes."""
-    text = unicodedata.normalize("NFKC", message_text or "").casefold()
+    """Fingerprint near-identical reports, without hiding meaningful updates.
+
+    Only formatting, links and whitespace are ignored. Direction, quantity,
+    altitude and all substantive words remain part of the fingerprint.
+    """
+    text = unicodedata.normalize("NFKC", message_text or "").casefold().replace("ё", "е")
     if not text.strip():
         return None
-    # Keep official alert transitions and changing situations unsuppressed.
-    if re.search(r"\\b(?:тривога|тревога|відбій|отбой|скасування|отмена)\\b", text):
+    # Never silence alert transitions or explicit updates, even if repeated.
+    if re.search(r"\b(?:тривога|тревога|відбій|отбой|скасування|отмена)\b", text):
         return None
-    # Ignore cosmetic formatting, but retain words, numbers, and directions.
-    text = re.sub(r"https?://\\S+|t\\.me/\\S+", " ", text)
-    text = re.sub(r"[^\\w\\s]", " ", text, flags=re.UNICODE)
-    text = re.sub(r"\\s+", " ", text).strip()
+    if re.search(r"\b(?:ще|ещ[её]|додатков\w*|дополнительн\w*|друг\w*|інш\w*|"
+                 r"нов\w*|змін\w*|измен\w*|розверн\w*|разверн\w*|"
+                 r"два|дві|три|чотири|несколько|декілька)\b", text):
+        return None
+    text = re.sub(r"https?://\S+|t\.me/\S+", " ", text)
+    text = re.sub(r"[^\w\s]", " ", text, flags=re.UNICODE)
+    text = re.sub(r"\s+", " ", text).strip()
     if not text:
         return None
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -165,7 +172,7 @@ def main():
         alert_type = classify_alert(message_text) if not forward_everything else None
         cooldown_key = (
             result["places"][0] + "|" + alert_type
-            if alert_type and len(result["places"]) == 1 else None
+            if alert_type == "place_ping" and len(result["places"]) == 1 else None
         )
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
@@ -211,7 +218,7 @@ def main():
                             ON CONFLICT (chat_id, content_hash) DO UPDATE
                             SET source_id=EXCLUDED.source_id,
                                 first_seen=EXCLUDED.first_seen
-                            WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 30
+                            WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 90
                             RETURNING source_id""",
                             (chat_id, content_hash, event.chat_id, now)).fetchone()
                         if not row:
