@@ -70,6 +70,27 @@ def process(conn, update):
     command = text.split(maxsplit=1)[0].split("@", 1)[0]
     admin_id = os.environ.get("ADMIN_ID", "").strip()
     is_admin = admin_id.isdecimal() and str(chat_id) == admin_id
+    if is_admin and command == "/testchannel":
+        channel = os.environ.get("ALERT_CHANNEL", "").strip() or "@obukhiv_monitor"
+        if not (channel.startswith("@") or channel.lstrip("-").isdigit()):
+            api("sendMessage", {"chat_id": chat_id,
+                "text": "❌ Невірний ALERT_CHANNEL. Потрібен @username або числовий ID."})
+            return
+        try:
+            api("sendMessage", {
+                "chat_id": channel,
+                "text": ("🧪 ТЕСТОВЕ ПОВІДОМЛЕННЯ\\n\\n"
+                         "Перевірка публікації повідомлень у каналі «Обухів | Монітор».\\n\\n"
+                         "✅ Це лише технічний тест. Реальної загрози немає.").replace("\\\\n", "\\n"),
+            })
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError) as exc:
+            print(f"CHANNEL TEST ERROR: {type(exc).__name__}", flush=True)
+            api("sendMessage", {"chat_id": chat_id,
+                "text": "❌ Тестова публікація не вдалася. Перевір права бота та логи Railway."})
+        else:
+            api("sendMessage", {"chat_id": chat_id,
+                "text": "✅ Тестову публікацію відправлено в " + str(channel)})
+        return
     if command == "/start":
         with conn.transaction():
             conn.execute("""
