@@ -191,6 +191,18 @@ def main():
     @client.on(events.NewMessage(chats=sources))
     async def handle_new_message(event):
         message_text = event.raw_text or ""
+        # Safety: historical recovery is for diagnostics, never a delayed air-threat broadcast.
+        # Apply to BOTH live events and polling so a reconnect cannot spam subscribers.
+        message_date = getattr(event, "date", None)
+        if message_date is not None:
+            from datetime import datetime, timezone
+            age_seconds = (datetime.now(timezone.utc) - message_date).total_seconds()
+            if age_seconds > 300:
+                record_filter_decision(event.chat_id, event.id, "skipped_stale",
+                                       detail=f"age_seconds={int(age_seconds)}",
+                                       message_text=message_text)
+                print(f"STALE SKIP: source={event.chat_id}, id={event.id}, age={int(age_seconds)}s", flush=True)
+                return
         chat = await event.get_chat()
         source_username = (getattr(chat, "username", None) or "").casefold()
         forward_everything = bool(forward_all_username and source_username == forward_all_username)
