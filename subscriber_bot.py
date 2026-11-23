@@ -240,6 +240,19 @@ def main():
         raise SystemExit("Відсутні або порожні змінні: " + ", ".join(missing))
     if os.environ["DATABASE_URL"].startswith("${{"):
         raise SystemExit("DATABASE_URL не розгорнуто Railway: перевір Reference на Postgres")
+    # Only one subscriber instance may long-poll Telegram with this token.
+    # Session-level PostgreSQL advisory lock survives transaction commits.
+    lock_conn = psycopg.connect(os.environ["DATABASE_URL"], autocommit=True)
+    lock_key = 742091853
+    while True:
+        acquired = lock_conn.execute(
+            "SELECT pg_try_advisory_lock(%s)", (lock_key,)
+        ).fetchone()[0]
+        if acquired:
+            break
+        print("SUBSCRIBER STANDBY: another instance owns getUpdates", flush=True)
+        time.sleep(10)
+    print("SUBSCRIBER POLL LOCK ACQUIRED", flush=True)
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         initialize(conn)
         row = conn.execute("SELECT value FROM bot_state WHERE key='update_offset'").fetchone()
@@ -259,6 +272,8 @@ def main():
         else:
             print("ADMIN NOTICE startup suppressed: recent notification exists", flush=True)
         last_error_notice = 0.0
+        first_poll_error_at = None
+        consecutive_poll_errors = 0
         last_health_check = time.monotonic()
         last_notice_cleanup = 0.0
         collector_unhealthy = None
@@ -275,6 +290,8 @@ def main():
                     **({"offset": offset} if offset is not None else {}),
                     "allowed_updates": json.dumps(["message", "callback_query"]),
                 })
+                first_poll_error_at = None
+                consecutive_poll_errors = 0
                 for update in updates:
                     if "callback_query" in update:
                         process_heart(conn, update["callback_query"])
@@ -288,12 +305,18 @@ def main():
                         """, (offset,))
             except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError, psycopg.Error) as exc:
                 print(f"Subscriber bot: {type(exc).__name__}: {exc}", flush=True)
-                error_text = str(exc).casefold()
-                # During deploy two polling instances may overlap briefly.
-                conflict = "409" in error_text or "conflict" in error_text
-                if not conflict and time.monotonic() - last_error_notice > 300:
-                    notify_admin("❌ 🤖 Помилка бота підписок: " + type(exc).__name__ + ". Перевірте логи Railway.")
-                    last_error_notice = time.monotonic()
+                now = time.monotonic()
+                if first_poll_error_at is None:
+                    first_poll_error_at = now
+                consecutive_poll_errors += 1
+                # Ignore transient network resets and short deployment conflicts.
+                # Escalate only sustained failures, including persistent HTTP 409.
+                if (consecutive_poll_errors >= 3
+                        and now - first_poll_error_at >= 60
+                        and now - last_error_notice >= 600):
+                    notify_admin("❌ 🤖 Бот підписок: повторювана помилка "
+                                 + type(exc).__name__ + ". Перевірте Railway.")
+                    last_error_notice = now
                 time.sleep(5)
 
 
