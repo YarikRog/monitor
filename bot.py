@@ -142,6 +142,14 @@ def main():
                 raise ValueError("ALERT_CHANNEL is not an accessible Telegram channel")
             channel_target = int(channel_info["result"]["id"])
             print(f"CHANNEL TARGET OK: {channel_target}", flush=True)
+        except urllib.error.URLError as exc:
+            # A transient network failure must not disable a configured numeric channel.
+            if channel_setting.lstrip("-").isdigit():
+                channel_target = int(channel_setting)
+                print(f"CHANNEL TARGET NETWORK ERROR: {type(exc).__name__}; using numeric ID {channel_target}", flush=True)
+            else:
+                print(f"CHANNEL TARGET NETWORK ERROR: {type(exc).__name__}; username unresolved", flush=True)
+                notify_admin("❌ 📢 Тимчасово не вдалося визначити канал через мережеву помилку.")
         except Exception as exc:
             print(f"CHANNEL TARGET ERROR: {type(exc).__name__}; channel disabled", flush=True)
             notify_admin("❌ 📢 Канал не підключено: перевірте ALERT_CHANNEL та права бота.")
