@@ -188,8 +188,10 @@ def main():
     except Exception as exc:
         print(f"FILTER JOURNAL INIT ERROR: {type(exc).__name__}", flush=True)
 
-    @client.on(events.NewMessage(chats=sources))
-    async def handle_new_message(event):
+    # Serialize live events and polling to prevent PostgreSQL transaction contention.
+    delivery_lock = asyncio.Lock()
+
+    async def process_new_message(event):
         message_text = event.raw_text or ""
         # Safety: historical recovery is for diagnostics, never a delayed air-threat broadcast.
         # Apply to BOTH live events and polling so a reconnect cannot spam subscribers.
@@ -344,6 +346,11 @@ def main():
         except psycopg.Error as exc:
             print("Database error: " + type(exc).__name__, flush=True)
             notify_admin("❌ 📡 Помилка бази даних моніторингу: " + type(exc).__name__ + ". Перевірте логи Railway.")
+
+    @client.on(events.NewMessage(chats=sources))
+    async def handle_new_message(event):
+        async with delivery_lock:
+            await process_new_message(event)
 
     print(f"Мониторинг запускается. Источников: {len(sources)}")
     for source in sources:
