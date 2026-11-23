@@ -195,10 +195,10 @@ def main():
         source_username = (getattr(chat, "username", None) or "").casefold()
         forward_everything = bool(forward_all_username and source_username == forward_all_username)
         if forward_everything:
-            print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media={bool(getattr(event, 'media', None))}", flush=True)
+            print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media_type={type(getattr(event, 'media', None)).__name__}", flush=True)
             # The channel publishes map/photo posts alongside text alerts.
             # Forward only standalone text posts, never photo captions or media.
-            if getattr(event, "media", None) or not message_text.strip():
+            if getattr(event, "photo", None) or getattr(event, "video", None) or getattr(event, "document", None) or not message_text.strip():
                 record_filter_decision(event.chat_id, event.id, "ignored_media_or_empty", message_text=message_text)
                 print(f"SKIP airalarm media/empty: id={event.id}", flush=True)
                 return
@@ -431,8 +431,9 @@ def main():
                                 continue
                             cursor = row[0]
                         # Oldest first; do not skip messages when more than 100 arrive.
-                        messages = await client.get_messages(
-                            entity, limit=100, min_id=cursor, reverse=True
+                        messages = await asyncio.wait_for(
+                            client.get_messages(entity, limit=100, min_id=cursor, reverse=True),
+                            timeout=30
                         )
                         for msg in messages:
                             if msg.id <= cursor:
@@ -450,6 +451,8 @@ def main():
                             print(f"POLL BACKLOG: {source} batch=100", flush=True)
                     except Exception as exc:
                         print(f"POLL ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
+                if successful_sources != len(sources):
+                    print(f"POLL PARTIAL: checked={successful_sources}/{len(sources)}; heartbeat not updated", flush=True)
                 # Do not mark a failed/partial pass healthy.
                 if channels and successful_sources == len(channels) and len(channels) == len(sources):
                     try:
