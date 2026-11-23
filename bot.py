@@ -242,13 +242,14 @@ def main():
             f"https://t.me/{source_username}/{event.id}"
             if source_username else None
         )
-        alert = ("🚨 <b>НОВЕ ПОВІДОМЛЕННЯ</b>\n\n"
-                 + "━━━━━━━━━━━━━━\n"
-                 + ("📍 <b>" + html.escape(", ".join(result["places"]).upper()) + "</b>\n\n" if result["places"] else "")
-                 + html.escape(message_text[:3200])
-                 + "\n\n━━━━━━━━━━━━━━\n\n"
-                 + "📢 <i>" + html.escape(source_name) + "</i>\n\n"
-                 + "⚠️ Неофіційна інформація. Перевіряйте офіційні сповіщення.")
+        # Compact message; Python \n creates real line breaks in Telegram.
+        place_title = ", ".join(result["places"]) if result["places"] else "Повідомлення"
+        clean_text = message_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        alert = (
+            "🚨 <b>" + html.escape(place_title) + "</b>\n\n"
+            + html.escape(clean_text[:3200])
+            + "\n\n📢 " + html.escape(source_name)
+        )
         # Unknown or changed situations are always delivered.
         content_hash = duplicate_fingerprint(message_text) if not forward_everything else None
         alert_type = classify_alert(message_text) if not forward_everything else None
