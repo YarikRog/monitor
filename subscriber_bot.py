@@ -123,27 +123,6 @@ def process(conn, update):
     if is_admin and (text == "📋 Журнал фільтрації" or command == "/journal"):
         send_filter_journal(conn, chat_id)
         return
-    if is_admin and command == "/testchannel":
-        channel = os.environ.get("ALERT_CHANNEL", "").strip() or "@obukhiv_monitor"
-        if not (channel.startswith("@") or channel.lstrip("-").isdigit()):
-            api("sendMessage", {"chat_id": chat_id,
-                "text": "❌ Невірний ALERT_CHANNEL. Потрібен @username або числовий ID."})
-            return
-        try:
-            api("sendMessage", {
-                "chat_id": channel,
-                "text": ("🧪 ТЕСТОВЕ ПОВІДОМЛЕННЯ\n\n"
-                         "Перевірка публікації повідомлень у каналі «Обухів | Монітор».\n\n"
-                         "✅ Це лише технічний тест. Реальної загрози немає."),
-            })
-        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError) as exc:
-            print(f"CHANNEL TEST ERROR: {type(exc).__name__}", flush=True)
-            api("sendMessage", {"chat_id": chat_id,
-                "text": "❌ Тестова публікація не вдалася. Перевір права бота та логи Railway."})
-        else:
-            api("sendMessage", {"chat_id": chat_id,
-                "text": "✅ Тестову публікацію відправлено в " + str(channel)})
-        return
     if command == "/start":
         with conn.transaction():
             conn.execute("""
