@@ -11,6 +11,8 @@ import urllib.request
 
 import psycopg
 
+import channel_invites
+
 from filter import filter_message
 from admin_notifications import notify_admin, notify_startup
 
@@ -34,6 +36,7 @@ def api(method, payload):
 
 def initialize(conn):
     with conn.transaction():
+        channel_invites.initialize(conn)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS subscribers (
                 chat_id BIGINT PRIMARY KEY,
@@ -120,6 +123,10 @@ def process(conn, update):
     command = text.split(maxsplit=1)[0].split("@", 1)[0] if text else ""
     admin_id = os.environ.get("ADMIN_ID", "").strip()
     is_admin = admin_id.isdecimal() and str(chat_id) == admin_id
+    if is_admin and command == "/broadcast":
+        parts = text.split(maxsplit=1)
+        channel_invites.preview(conn, api, chat_id, update["update_id"], parts[1] if len(parts) > 1 else "")
+        return
     if is_admin and (text == "📋 Журнал фільтрації" or command == "/journal"):
         send_filter_journal(conn, chat_id)
         return
@@ -147,7 +154,8 @@ def process(conn, update):
                  f"📭 Неактивні підписки: {total - active}\n\n"
                  f"❤️ Всього вподобань: {hearts_total}\n"
                  f"👤 Користувачів з вподобаннями: {hearts_users}\n"
-                 f"❤️ За 7 днів: {hearts_week}")
+                 f"❤️ За 7 днів: {hearts_week}\n\n"
+                 "✉️ Запрошення в канал: /broadcast текст")
     elif command == "/testfilter":
         row = conn.execute("SELECT active FROM subscribers WHERE chat_id=%s", (chat_id,)).fetchone()
         if not row or not row[0]:
@@ -317,8 +325,9 @@ def main():
                 if time.monotonic() - last_health_check >= 600:
                     collector_unhealthy = check_collector_health(conn, collector_unhealthy)
                     last_health_check = time.monotonic()
+                sending_invites = channel_invites.deliver_batch(conn, api)
                 updates = api("getUpdates", {
-                    "timeout": 25,
+                    "timeout": 0 if sending_invites else 25,
                     **({"offset": offset} if offset is not None else {}),
                     "allowed_updates": json.dumps(["message", "callback_query"]),
                 })
@@ -326,7 +335,11 @@ def main():
                 consecutive_poll_errors = 0
                 for update in updates:
                     if "callback_query" in update:
-                        process_heart(conn, update["callback_query"])
+                        callback = update["callback_query"]
+                        if (callback.get("data") or "").startswith("invite:"):
+                            channel_invites.confirm(conn, api, callback)
+                        else:
+                            process_heart(conn, callback)
                     else:
                         process(conn, update)
                     offset = update["update_id"] + 1
