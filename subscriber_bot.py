@@ -1,4 +1,7 @@
 """Obukhiv subscriber bot. Requires BOT_TOKEN and DATABASE_URL."""
+import csv
+import io
+import uuid
 import json
 import os
 import time
@@ -60,6 +63,53 @@ def initialize(conn):
             conn.execute("INSERT INTO bot_state(key, value) VALUES (%s, 1)", ("stop_removed_v1",))
 
 
+
+def send_filter_journal(conn, chat_id):
+    # Read-only export, restricted to the configured administrator.
+    admin_id = os.environ.get("ADMIN_ID", "").strip()
+    if not admin_id.isdecimal() or str(chat_id) != admin_id:
+        return
+    try:
+        rows = conn.execute("""
+            SELECT created_at, source_id, message_id, decision, places, detail, message_text
+            FROM filter_decisions
+            WHERE created_at >= NOW() - INTERVAL '7 days'
+            ORDER BY created_at, source_id, message_id, decision
+        """).fetchall()
+    except psycopg.errors.UndefinedTable:
+        api("sendMessage", {"chat_id": chat_id, "text": "Журнал ще не створено."})
+        return
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["created_at", "source_id", "message_id", "decision", "places", "detail", "message_text"])
+    for created, source, msg, decision, places, detail, body in rows:
+        # Protect spreadsheet users against formula injection from source text.
+        def safe(value):
+            value = str(value or "")
+            return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+        writer.writerow([created.isoformat(), source, msg, safe(decision),
+                         safe(", ".join(places or [])), safe(detail), safe(body)])
+    data = output.getvalue().encode("utf-8-sig")
+    if len(data) > 49 * 1024 * 1024:
+        api("sendMessage", {"chat_id": chat_id, "text": "Журнал завеликий для Telegram."})
+        return
+    boundary = uuid.uuid4().hex
+    prefix = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"filter_journal.csv\"\r\n"
+        "Content-Type: text/csv\r\n\r\n"
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{os.environ['BOT_TOKEN'].strip()}/sendDocument",
+        data=prefix + data + f"\r\n--{boundary}--\r\n".encode("ascii"),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(request, timeout=90) as response:
+        result = json.load(response)
+    if not result.get("ok"):
+        raise RuntimeError("Bot API rejected journal export")
+
+
 def process(conn, update):
     message = update.get("message") or {}
     chat = message.get("chat") or {}
@@ -67,9 +117,12 @@ def process(conn, update):
     if chat_id is None or chat.get("type") != "private":
         return
     text = (message.get("text") or "").strip()
-    command = text.split(maxsplit=1)[0].split("@", 1)[0]
+    command = text.split(maxsplit=1)[0].split("@", 1)[0] if text else ""
     admin_id = os.environ.get("ADMIN_ID", "").strip()
     is_admin = admin_id.isdecimal() and str(chat_id) == admin_id
+    if is_admin and (text == "📋 Журнал фільтрації" or command == "/journal"):
+        send_filter_journal(conn, chat_id)
+        return
     if is_admin and command == "/testchannel":
         channel = os.environ.get("ALERT_CHANNEL", "").strip() or "@obukhiv_monitor"
         if not (channel.startswith("@") or channel.lstrip("-").isdigit()):
@@ -144,7 +197,7 @@ def process(conn, update):
         return
     payload = {"chat_id": chat_id, "text": reply}
     if is_admin:
-        payload["reply_markup"] = json.dumps({"keyboard": [[{"text": "📊 Статистика"}]], "resize_keyboard": True})
+        payload["reply_markup"] = json.dumps({"keyboard": [[{"text": "📊 Статистика"}], [{"text": "📋 Журнал фільтрації"}]], "resize_keyboard": True})
     api("sendMessage", payload)
 
 
