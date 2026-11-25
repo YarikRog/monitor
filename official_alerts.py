@@ -13,8 +13,8 @@ API = "https://api.ukrainealarm.com/api/v3/"
 POLL_SECONDS = 65
 SOURCE = "Джерело: Повітряна тривога · https://www.ukrainealarm.com/"
 MESSAGES = {
-    True: "🔴 В Обухівській громаді діє повітряна тривога.",
-    False: "🟢 Відбій повітряної тривоги для Обухівської громади.",
+    True: "⚠️ Обухівська громада — повітряна тривога",
+    False: "🟢 Обухівська громада — відбій повітряної тривоги",
 }
 
 
@@ -57,11 +57,12 @@ def resolve_scope(catalog):
     return scope
 
 
-def air_active(snapshot, scope):
+def air_status(snapshot, scope):
     """An empty successful active-alert list is authoritative. Malformed data is not."""
     if not isinstance(snapshot, list):
         raise ValueError("invalid alert snapshot")
     active = False
+    levels = set()
     for group in snapshot:
         alerts = group["activeAlerts"]
         if not isinstance(alerts, list):
@@ -72,32 +73,45 @@ def air_active(snapshot, scope):
                 raise ValueError("invalid alert entry")
             if str(region) in scope and kind == "AIR":
                 active = True
-    return active
+                entries = alert.get("activeAlertLevels") or []
+                if not isinstance(entries, list):
+                    raise ValueError("invalid alert levels")
+                levels.update(str(entry.get("alertLevel")).casefold() for entry in entries)
+    level = next((level for level in ("red", "yellow") if level in levels), None)
+    return active, level
 
 
-def post_status(token, channel, active):
-    data = urllib.parse.urlencode({"chat_id": channel, "text": MESSAGES[active] + "\n\n" + SOURCE,
-                                  "disable_web_page_preview": "true"}).encode()
+def post_status(token, channel, active, level):
+    message = MESSAGES[active]
+    if level == "yellow":
+        message = "🟡 Обухівська громада — повітряна тривога, жовтий рівень"
+    elif level == "red":
+        message = "🔴 Обухівська громада — повітряна тривога, червоний рівень"
+    keyboard = {"inline_keyboard": [[{"text": "Мапа тривог", "url": "https://map.ukrainealarm.com/"}]]}
+    data = urllib.parse.urlencode({"chat_id": channel, "text": message + "\n\n" + SOURCE,
+                                  "disable_web_page_preview": "true", "reply_markup": json.dumps(keyboard)}).encode()
     result = request_json(urllib.request.Request(
         f"https://api.telegram.org/bot{token}/sendMessage", data=data))
     if result.get("ok") is not True:
         raise ValueError("unexpected Telegram response")
 
 
-def apply_status(conn, channel, active, publish):
-    row = conn.execute("SELECT active, delivery FROM official_air_state WHERE channel_id=%s",
+def apply_status(conn, channel, active, publish, level=None):
+    row = conn.execute("SELECT active, delivery, alert_level FROM official_air_state WHERE channel_id=%s",
                        (channel,)).fetchone()
     if row is None and not active:
-        conn.execute("INSERT INTO official_air_state VALUES (%s, FALSE, 'baseline')", (channel,))
+        conn.execute("INSERT INTO official_air_state (channel_id, active, delivery) VALUES (%s, FALSE, 'baseline')", (channel,))
         return
-    if row and row[0] == active and row[1] != "retry":
+    if row and row[0] == active and row[2] == level and row[1] != "retry":
         return
     # Durable claim: a disconnect after Telegram accepts a post must not replay it.
-    conn.execute("""INSERT INTO official_air_state VALUES (%s,%s,'uncertain')
-        ON CONFLICT(channel_id) DO UPDATE SET active=EXCLUDED.active, delivery='uncertain'""",
-        (channel, active))
+    conn.execute("""INSERT INTO official_air_state (channel_id, active, delivery, alert_level)
+        VALUES (%s,%s,'uncertain',%s)
+        ON CONFLICT(channel_id) DO UPDATE SET active=EXCLUDED.active, delivery='uncertain',
+        alert_level=EXCLUDED.alert_level""",
+        (channel, active, level))
     try:
-        publish(active)
+        publish(active, level)
     except urllib.error.HTTPError as exc:
         if 400 <= exc.code < 500:
             conn.execute("UPDATE official_air_state SET delivery='retry' WHERE channel_id=%s",
@@ -133,8 +147,11 @@ class OfficialMonitor:
             if not self.initialized:
                 conn.execute("""CREATE TABLE IF NOT EXISTS official_air_state (
                     channel_id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, delivery TEXT NOT NULL)""")
-            state = air_active(self.fetch("alerts"), self.scope)
-            apply_status(conn, self.channel, state, lambda active: post_status(self.token, self.channel, active))
+                conn.execute("ALTER TABLE official_air_state ADD COLUMN IF NOT EXISTS alert_level TEXT")
+            active, level = air_status(self.fetch("alerts"), self.scope)
+            apply_status(conn, self.channel, active,
+                         lambda active, level: post_status(self.token, self.channel, active, level),
+                         level)
         if not self.initialized:
             print("UKRAINEALARM ready: official community, district and region checked", flush=True)
         self.initialized = True

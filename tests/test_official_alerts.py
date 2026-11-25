@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import psycopg
 
 from bot import get_sources
-from official_alerts import OfficialMonitor, air_active, apply_status, resolve_scope
+from official_alerts import OfficialMonitor, air_status, apply_status, resolve_scope
 
 
 def catalog():
@@ -23,9 +23,9 @@ class OfficialTests(unittest.TestCase):
         scope = resolve_scope(catalog())
         self.assertEqual(scope, {"1", "2", "3"})
         for region in scope:
-            self.assertTrue(air_active([{"activeAlerts": [{"regionId": region, "type": "AIR"}]}], scope))
-        self.assertFalse(air_active([{"activeAlerts": [{"regionId": "4", "type": "AIR"}]}], scope))
-        self.assertFalse(air_active([], scope))
+            self.assertTrue(air_status([{"activeAlerts": [{"regionId": region, "type": "AIR"}]}], scope)[0])
+        self.assertFalse(air_status([{"activeAlerts": [{"regionId": "4", "type": "AIR"}]}], scope)[0])
+        self.assertFalse(air_status([], scope)[0])
 
     def test_startup_uses_one_api_call(self):
         monitor = OfficialMonitor("mock", "unused", 10, "mock")
@@ -40,10 +40,16 @@ class OfficialTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_scope(data)
 
+    def test_highest_official_level(self):
+        alerts = [{"regionId": "1", "type": "AIR", "activeAlertLevels": [{"alertLevel": "Yellow"}]},
+                  {"regionId": "2", "type": "AIR", "activeAlertLevels": [{"alertLevel": "Red"}]}]
+        self.assertEqual(air_status([{"activeAlerts": alerts}], {"1", "2"}), (True, "red"))
+        self.assertEqual(air_status([{"activeAlerts": alerts}], {"1"}), (True, "yellow"))
+
     def test_bad_snapshot_does_not_clear(self):
         for data in ({}, [{}], [{"activeAlerts": None}], [{"activeAlerts": [{"type": "AIR"}]}]):
             with self.assertRaises((ValueError, KeyError)):
-                air_active(data, {"1"})
+                air_status(data, {"1"})
 
     def test_forward_all_setting_is_ignored(self):
         with patch.dict(os.environ, {"FORWARD_ALL_CHANNEL": "old"}, clear=True):
@@ -56,7 +62,7 @@ class PublicationTests(unittest.TestCase):
         self.conn = psycopg.connect(os.environ["INVITE_TEST_DSN"], autocommit=True)
         self.addCleanup(self.conn.close)
         self.conn.execute("""CREATE TEMP TABLE official_air_state
-            (channel_id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, delivery TEXT NOT NULL)""")
+            (channel_id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, delivery TEXT NOT NULL, alert_level TEXT)""")
         self.publish = Mock()
 
     def apply(self, active):
@@ -66,6 +72,12 @@ class PublicationTests(unittest.TestCase):
         for value in (False, True, True, False, False):
             self.apply(value)
         self.assertEqual([c.args[0] for c in self.publish.call_args_list], [True, False])
+
+    def test_level_change_and_repeat(self):
+        for level in ("yellow", "yellow", "red", "red", "yellow"):
+            apply_status(self.conn, 10, True, self.publish, level)
+        self.assertEqual([c.args for c in self.publish.call_args_list],
+                         [(True, "yellow"), (True, "red"), (True, "yellow")])
 
     def test_active_on_start_and_uncertain_delivery(self):
         self.publish.side_effect = TimeoutError
