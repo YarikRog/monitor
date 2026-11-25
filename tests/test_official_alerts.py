@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import os
 import unittest
 import urllib.error
@@ -62,7 +63,7 @@ class PublicationTests(unittest.TestCase):
         self.conn = psycopg.connect(os.environ["INVITE_TEST_DSN"], autocommit=True)
         self.addCleanup(self.conn.close)
         self.conn.execute("""CREATE TEMP TABLE official_air_state
-            (channel_id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, delivery TEXT NOT NULL, alert_level TEXT)""")
+            (channel_id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, delivery TEXT NOT NULL, alert_level TEXT, started_at TIMESTAMPTZ, duration_seconds BIGINT)""")
         self.publish = Mock()
 
     def apply(self, active):
@@ -77,7 +78,15 @@ class PublicationTests(unittest.TestCase):
         for level in ("yellow", "yellow", "red", "red", "yellow"):
             apply_status(self.conn, 10, True, self.publish, level)
         self.assertEqual([c.args for c in self.publish.call_args_list],
-                         [(True, "yellow"), (True, "red"), (True, "yellow")])
+                         [(True, "yellow", None), (True, "red", None), (True, "yellow", None)])
+
+    def test_clear_duration_includes_both_levels(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.apply(False)
+        apply_status(self.conn, 10, True, self.publish, "yellow", start)
+        apply_status(self.conn, 10, True, self.publish, "red", start + timedelta(minutes=12))
+        apply_status(self.conn, 10, False, self.publish, observed_at=start + timedelta(minutes=47))
+        self.publish.assert_called_with(False, None, 47 * 60)
 
     def test_active_on_start_and_uncertain_delivery(self):
         self.publish.side_effect = TimeoutError

@@ -1,5 +1,6 @@
 """Publish civil air-alert status from UkraineAlarm to the configured public channel."""
 import asyncio
+from datetime import datetime, timezone
 import json
 import urllib.error
 import urllib.parse
@@ -80,12 +81,16 @@ def air_status(snapshot, scope):
     return active, level
 
 
-def post_status(token, channel, active, level):
+def post_status(token, channel, active, level, duration=None):
     message = MESSAGES[active]
     if level == "yellow":
         message = "🟡 Жовтий рівень загрози — Обухівська громада"
     elif level == "red":
         message = "🔴 Червоний рівень загрози — Обухівська громада"
+    if not active and duration is not None:
+        hours, minutes = divmod(duration // 60, 60)
+        elapsed = f"{hours} год {minutes} хв" if hours else f"{minutes} хв"
+        message += f"\n⏱ Тривалість тривоги: приблизно {elapsed}" if duration >= 60 else "\n⏱ Тривалість тривоги: менше хвилини"
     keyboard = {"inline_keyboard": [[{"text": "Мапа тривог", "url": "https://map.ukrainealarm.com/"}]]}
     data = urllib.parse.urlencode({"chat_id": channel, "text": message,
                                   "disable_web_page_preview": "true", "reply_markup": json.dumps(keyboard)}).encode()
@@ -95,22 +100,33 @@ def post_status(token, channel, active, level):
         raise ValueError("unexpected Telegram response")
 
 
-def apply_status(conn, channel, active, publish, level=None):
-    row = conn.execute("SELECT active, delivery, alert_level FROM official_air_state WHERE channel_id=%s",
+def apply_status(conn, channel, active, publish, level=None, observed_at=None):
+    row = conn.execute("SELECT active, delivery, alert_level, started_at, duration_seconds FROM official_air_state WHERE channel_id=%s",
                        (channel,)).fetchone()
     if row is None and not active:
         conn.execute("INSERT INTO official_air_state (channel_id, active, delivery) VALUES (%s, FALSE, 'baseline')", (channel,))
         return
     if row and row[0] == active and row[2] == level and row[1] != "retry":
         return
+    observed_at = observed_at or datetime.now(timezone.utc)
+    started_at = None
+    duration = None
+    if active and row:
+        started_at = row[3] if row[0] else observed_at
+    elif not active and row:
+        if row[0] and row[3] and observed_at >= row[3]:
+            duration = int((observed_at - row[3]).total_seconds())
+        elif not row[0]:
+            duration = row[4]
     # Durable claim: a disconnect after Telegram accepts a post must not replay it.
-    conn.execute("""INSERT INTO official_air_state (channel_id, active, delivery, alert_level)
-        VALUES (%s,%s,'uncertain',%s)
+    conn.execute("""INSERT INTO official_air_state (channel_id, active, delivery, alert_level, started_at, duration_seconds)
+        VALUES (%s,%s,'uncertain',%s,%s,%s)
         ON CONFLICT(channel_id) DO UPDATE SET active=EXCLUDED.active, delivery='uncertain',
-        alert_level=EXCLUDED.alert_level""",
-        (channel, active, level))
+        alert_level=EXCLUDED.alert_level, started_at=EXCLUDED.started_at,
+        duration_seconds=EXCLUDED.duration_seconds""",
+        (channel, active, level, started_at, duration))
     try:
-        publish(active, level)
+        publish(active, level, duration)
     except urllib.error.HTTPError as exc:
         if 400 <= exc.code < 500:
             conn.execute("UPDATE official_air_state SET delivery='retry' WHERE channel_id=%s",
@@ -147,9 +163,12 @@ class OfficialMonitor:
                 conn.execute("""CREATE TABLE IF NOT EXISTS official_air_state (
                     channel_id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, delivery TEXT NOT NULL)""")
                 conn.execute("ALTER TABLE official_air_state ADD COLUMN IF NOT EXISTS alert_level TEXT")
+                conn.execute("""ALTER TABLE official_air_state
+                    ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
+                    ADD COLUMN IF NOT EXISTS duration_seconds BIGINT""")
             active, level = air_status(self.fetch("alerts"), self.scope)
             apply_status(conn, self.channel, active,
-                         lambda active, level: post_status(self.token, self.channel, active, level),
+                         lambda active, level, duration: post_status(self.token, self.channel, active, level, duration),
                          level)
         if not self.initialized:
             print("UKRAINEALARM ready: official community, district and region checked", flush=True)
