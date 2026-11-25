@@ -11,7 +11,7 @@ from official_alerts import air_active, apply_status, resolve_scope
 
 def catalog():
     community = {"regionId": "3", "regionType": "Community",
-                 "regionName": "Обухівська міська територіальна громада"}
+                 "regionName": "м. Обухів та Обухівська територіальна громада"}
     district = {"regionId": "2", "regionType": "District", "regionName": "Обухівський район",
                 "regionChildIds": [community]}
     return {"states": [{"regionId": "1", "regionType": "State", "regionName": "Київська область",
