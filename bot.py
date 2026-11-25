@@ -18,6 +18,7 @@ from telethon.sessions import StringSession
 from filter import filter_message
 from threat_classifier import classify_alert, WINDOW_SECONDS
 from admin_notifications import notify_admin, notify_startup
+from official_alerts import run_official_alerts
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -38,9 +39,6 @@ def get_sources(config):
     sources = [*sources, *(part.strip() for part in env_channels.replace("\n", ",").split(","))]
     if env_source:
         sources.append(env_source)
-    forward_all = os.environ.get("FORWARD_ALL_CHANNEL", "").strip()
-    if forward_all:
-        sources.append(forward_all)
 
     result = []
     seen = set()
@@ -122,8 +120,6 @@ def main():
     token = os.environ.get("BOT_TOKEN", "").strip()
     if not db_url or not token:
         raise SystemExit("Collector needs DATABASE_URL and BOT_TOKEN")
-
-    forward_all_username = os.environ.get("FORWARD_ALL_CHANNEL", "").strip().lstrip("@").casefold()
 
     # Resolve channel username to numeric chat ID once. Dedup tables use BIGINT.
     channel_target = None
@@ -214,24 +210,14 @@ def main():
                 print(f"STALE SKIP: source={event.chat_id}, id={event.id}, age={int(age_seconds)}s", flush=True)
                 return
         chat = await event.get_chat()
-        source_username = (getattr(chat, "username", None) or "").casefold()
-        forward_everything = bool(forward_all_username and source_username == forward_all_username)
-        if forward_everything:
-            print(f"DIAG airalarm EVENT: chat={event.chat_id}, id={event.id}, has_text={bool(message_text)}, media_type={type(getattr(event, 'media', None)).__name__}", flush=True)
-            # The channel publishes map/photo posts alongside text alerts.
-            # Forward only standalone text posts, never photo captions or media.
-            if getattr(event, "photo", None) or getattr(event, "video", None) or getattr(event, "document", None) or not message_text.strip():
-                record_filter_decision(event.chat_id, event.id, "ignored_media_or_empty", message_text=message_text)
-                print(f"SKIP airalarm media/empty: id={event.id}", flush=True)
-                return
-        result = {"matched": True, "places": []} if forward_everything else filter_message(message_text)
+        result = filter_message(message_text)
         if not result["matched"]:
             record_filter_decision(event.chat_id, event.id, "no_place_match", message_text=message_text)
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
             return
 
         record_filter_decision(event.chat_id, event.id, "matched", result["places"],
-                               "forward_all" if forward_everything else "geographic", message_text=message_text)
+                               "geographic", message_text=message_text)
 
         source_name = getattr(chat, "title", None) or getattr(chat, "username", None)
         source_name = source_name or str(event.chat_id)
@@ -259,8 +245,8 @@ def main():
             + "\n\n📢 " + html.escape(source_name)
         )
         # Unknown or changed situations are always delivered.
-        content_hash = duplicate_fingerprint(message_text) if not forward_everything else None
-        alert_type = classify_alert(message_text) if not forward_everything else None
+        content_hash = duplicate_fingerprint(message_text)
+        alert_type = classify_alert(message_text)
         cooldown_key = (
             result["places"][0] + "|" + alert_type
             if alert_type == "place_ping" and len(result["places"]) == 1 else None
@@ -295,8 +281,6 @@ def main():
                         if not claimed:
                             if is_channel:
                                 record_filter_decision(event.chat_id, event.id, "already_processed", result["places"], message_text=message_text)
-                            if forward_everything:
-                                print(f"DIAG airalarm DUPLICATE: id={event.id}, subscriber={chat_id}", flush=True)
                             continue
                         if cooldown_key:
                             now = time.time()
@@ -363,8 +347,6 @@ def main():
     for source in sources:
         print(f" - {source}")
     print("Режим рассылки: активные подписчики + канал, если задан ALERT_CHANNEL.")
-    if forward_all_username:
-        print(f"Без геофильтра: @{forward_all_username}", flush=True)
 
     if session_string:
         print("Используется TELEGRAM_SESSION из переменных окружения.")
@@ -490,12 +472,25 @@ def main():
                         print(f"HEARTBEAT ERROR: {type(exc).__name__}", flush=True)
                 await asyncio.sleep(5)
 
+        alarm_key = os.environ.get("UKRAINE_ALARM_API_KEY", "").strip()
+        if alarm_key and channel_target:
+            official_task = client.loop.create_task(
+                run_official_alerts(alarm_key, db_url, channel_target, token)
+            )
+        elif alarm_key:
+            notify_admin("UkraineAlarm: для офіційних повідомлень потрібен доступний ALERT_CHANNEL.")
+
         client.loop.run_until_complete(check_sources())
         notify_startup("✅ 📡 Обухів Монітор: моніторинг підключено до Telegram на Railway. Перевірка джерел завершена.")
         client.loop.create_task(poll_missed_messages())
         if os.environ.get("RUN_STARTUP_AUDIT", "").strip() == "1":
             client.loop.run_until_complete(audit_recent_messages())
-        client.run_until_disconnected()
+        try:
+            client.run_until_disconnected()
+        finally:
+            if alarm_key and channel_target:
+                official_task.cancel()
+                client.loop.run_until_complete(asyncio.gather(official_task, return_exceptions=True))
 
 
 if __name__ == "__main__":

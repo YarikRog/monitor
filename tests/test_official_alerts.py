@@ -1,0 +1,76 @@
+import os
+import unittest
+import urllib.error
+from unittest.mock import Mock, patch
+
+import psycopg
+
+from bot import get_sources
+from official_alerts import air_active, apply_status, resolve_scope
+
+
+def catalog():
+    community = {"regionId": "3", "regionType": "Community",
+                 "regionName": "Обухівська міська територіальна громада"}
+    district = {"regionId": "2", "regionType": "District", "regionName": "Обухівський район",
+                "regionChildIds": [community]}
+    return {"states": [{"regionId": "1", "regionType": "State", "regionName": "Київська область",
+                        "regionChildIds": [district]}]}
+
+
+class OfficialTests(unittest.TestCase):
+    def test_scope_and_ancestors(self):
+        scope = resolve_scope(catalog())
+        self.assertEqual(scope, {"1", "2", "3"})
+        for region in scope:
+            self.assertTrue(air_active([{"activeAlerts": [{"regionId": region, "type": "AIR"}]}], scope))
+        self.assertFalse(air_active([{"activeAlerts": [{"regionId": "4", "type": "AIR"}]}], scope))
+        self.assertFalse(air_active([], scope))
+
+    def test_ambiguous_catalog_is_rejected(self):
+        data = catalog()
+        data["states"] *= 2
+        with self.assertRaises(ValueError):
+            resolve_scope(data)
+
+    def test_bad_snapshot_does_not_clear(self):
+        for data in ({}, [{}], [{"activeAlerts": None}], [{"activeAlerts": [{"type": "AIR"}]}]):
+            with self.assertRaises((ValueError, KeyError)):
+                air_active(data, {"1"})
+
+    def test_forward_all_setting_is_ignored(self):
+        with patch.dict(os.environ, {"FORWARD_ALL_CHANNEL": "old"}, clear=True):
+            self.assertEqual(get_sources({"telegram": {"channel_sources": ["normal"]}}), ["normal"])
+
+
+@unittest.skipUnless(os.getenv("INVITE_TEST_DSN"), "requires isolated PostgreSQL")
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = psycopg.connect(os.environ["INVITE_TEST_DSN"], autocommit=True)
+        self.addCleanup(self.conn.close)
+        self.conn.execute("""CREATE TEMP TABLE official_air_state
+            (channel_id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, delivery TEXT NOT NULL)""")
+        self.publish = Mock()
+
+    def apply(self, active):
+        apply_status(self.conn, 10, active, self.publish)
+
+    def test_baseline_start_repeat_and_clear(self):
+        for value in (False, True, True, False, False):
+            self.apply(value)
+        self.assertEqual([c.args[0] for c in self.publish.call_args_list], [True, False])
+
+    def test_active_on_start_and_uncertain_delivery(self):
+        self.publish.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.apply(True)
+        self.apply(True)
+        self.assertEqual(self.publish.call_count, 1)
+
+    def test_definite_rejection_can_retry(self):
+        self.publish.side_effect = urllib.error.HTTPError("mock", 429, "limited", {}, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.apply(True)
+        self.publish.side_effect = None
+        self.apply(True)
+        self.assertEqual(self.publish.call_count, 2)
