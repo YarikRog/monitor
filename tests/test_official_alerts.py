@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import psycopg
 
 from bot import get_sources
-from official_alerts import air_active, apply_status, resolve_scope
+from official_alerts import OfficialMonitor, air_active, apply_status, resolve_scope
 
 
 def catalog():
@@ -26,6 +26,13 @@ class OfficialTests(unittest.TestCase):
             self.assertTrue(air_active([{"activeAlerts": [{"regionId": region, "type": "AIR"}]}], scope))
         self.assertFalse(air_active([{"activeAlerts": [{"regionId": "4", "type": "AIR"}]}], scope))
         self.assertFalse(air_active([], scope))
+
+    def test_startup_uses_one_api_call(self):
+        monitor = OfficialMonitor("mock", "unused", 10, "mock")
+        with patch.object(monitor, "fetch", return_value=catalog()) as fetch:
+            monitor.poll()
+        fetch.assert_called_once_with("regions")
+        self.assertEqual(monitor.scope, {"1", "2", "3"})
 
     def test_ambiguous_catalog_is_rejected(self):
         data = catalog()

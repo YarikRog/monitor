@@ -1,7 +1,6 @@
 """Publish civil air-alert status from UkraineAlarm to the configured public channel."""
 import asyncio
 import json
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -11,7 +10,7 @@ import psycopg
 from admin_notifications import notify_admin
 
 API = "https://api.ukrainealarm.com/api/v3/"
-POLL_SECONDS = 30
+POLL_SECONDS = 65
 SOURCE = "Джерело: Повітряна тривога · https://www.ukrainealarm.com/"
 MESSAGES = {
     True: "🔴 В Обухівській громаді діє повітряна тривога.",
@@ -112,29 +111,20 @@ class OfficialMonitor:
     def __init__(self, key, db_url, channel, token):
         self.key, self.db_url, self.channel, self.token = key, db_url, channel, token
         self.scope = None
-        self.version = None
-        self.checked = 0
         self.initialized = False
-        self.next_request = 0.0
 
     def fetch(self, path):
-        # The provider also limits bursts across its endpoints during startup.
-        time.sleep(max(0.0, self.next_request - time.monotonic()))
         try:
             return get_api(self.key, path)
         except urllib.error.HTTPError as exc:
             print(f"UKRAINEALARM API {path}: HTTP {exc.code}", flush=True)
             raise
-        finally:
-            self.next_request = time.monotonic() + 12
 
     def poll(self):
         if self.scope is None:
             self.scope = resolve_scope(self.fetch("regions"))
-        version = self.fetch("alerts/status")["lastActionIndex"]
-        if type(version) is not int:
-            raise ValueError("invalid alert version")
-        if version == self.version and time.monotonic() - self.checked < 300:
+            # One provider request per cycle, including initialization and retries.
+            print("UKRAINEALARM official territory resolved", flush=True)
             return
         with psycopg.connect(self.db_url, autocommit=True, connect_timeout=8) as conn:
             # A rolling deploy may briefly have two collectors.
@@ -148,8 +138,6 @@ class OfficialMonitor:
         if not self.initialized:
             print("UKRAINEALARM ready: official community, district and region checked", flush=True)
         self.initialized = True
-        self.version = version
-        self.checked = time.monotonic()
 
 
 async def run_official_alerts(key, db_url, channel, token):
