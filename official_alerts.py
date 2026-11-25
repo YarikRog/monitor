@@ -100,7 +100,7 @@ def post_status(token, channel, active, level, duration=None):
         raise ValueError("unexpected Telegram response")
 
 
-def apply_status(conn, channel, active, publish, level=None, observed_at=None):
+def apply_status(conn, channel, active, publish, level=None, observed_at=None, initial_started_at=None, retry_forbidden=True):
     row = conn.execute("SELECT active, delivery, alert_level, started_at, duration_seconds FROM official_air_state WHERE channel_id=%s",
                        (channel,)).fetchone()
     if row is None and not active:
@@ -109,7 +109,7 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None):
     if row and row[0] == active and row[2] == level and row[1] != "retry":
         return
     observed_at = observed_at or datetime.now(timezone.utc)
-    started_at = None
+    started_at = initial_started_at if active else None
     duration = None
     if active and row:
         started_at = row[3] if row[0] else observed_at
@@ -128,12 +128,12 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None):
     try:
         publish(active, level, duration)
     except urllib.error.HTTPError as exc:
-        if 400 <= exc.code < 500:
+        if 400 <= exc.code < 500 and (exc.code != 403 or retry_forbidden):
             conn.execute("UPDATE official_air_state SET delivery='retry' WHERE channel_id=%s",
                          (channel,))
         raise
     conn.execute("UPDATE official_air_state SET delivery='sent' WHERE channel_id=%s", (channel,))
-    print("UKRAINEALARM channel update accepted", flush=True)
+    print("UKRAINEALARM official update accepted", flush=True)
 
 
 class OfficialMonitor:
@@ -167,12 +167,46 @@ class OfficialMonitor:
                     ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
                     ADD COLUMN IF NOT EXISTS duration_seconds BIGINT""")
             active, level = air_status(self.fetch("alerts"), self.scope)
-            apply_status(conn, self.channel, active,
-                         lambda active, level, duration: post_status(self.token, self.channel, active, level, duration),
-                         level)
+            self.deliver(conn, active, level, datetime.now(timezone.utc))
         if not self.initialized:
             print("UKRAINEALARM ready: official community, district and region checked", flush=True)
         self.initialized = True
+
+    def deliver(self, conn, active, level, observed_at):
+        channel_error = None
+
+        def send(chat_id, initial_started_at=None):
+            def publish(active, level, duration):
+                post_status(self.token, chat_id, active, level, duration)
+
+            apply_status(conn, chat_id, active, publish, level, observed_at,
+                         initial_started_at, retry_forbidden=chat_id == self.channel)
+
+        try:
+            send(self.channel)
+        except (OSError, ValueError) as exc:
+            if getattr(exc, "code", None) == 429:
+                raise
+            channel_error = exc
+
+        started_at = conn.execute(
+            "SELECT started_at FROM official_air_state WHERE channel_id=%s", (self.channel,)
+        ).fetchone()[0]
+        subscribers = conn.execute("SELECT chat_id FROM subscribers WHERE active AND chat_id > 0")
+        failed = 0
+        for (chat_id,) in subscribers:
+            if chat_id == self.channel:
+                continue
+            try:
+                send(chat_id, started_at)
+            except (OSError, ValueError) as exc:
+                if getattr(exc, "code", None) == 429:
+                    raise
+                failed += 1
+        if failed:
+            print(f"UKRAINEALARM private deliveries failed: {failed}", flush=True)
+        if channel_error:
+            raise channel_error
 
 
 async def run_official_alerts(key, db_url, channel, token):
