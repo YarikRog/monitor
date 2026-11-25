@@ -11,7 +11,6 @@ from admin_notifications import notify_admin
 
 API = "https://api.ukrainealarm.com/api/v3/"
 POLL_SECONDS = 65
-SOURCE = "Джерело: Повітряна тривога · https://www.ukrainealarm.com/"
 MESSAGES = {
     True: "⚠️ Обухівська громада — повітряна тривога",
     False: "🟢 Обухівська громада — відбій повітряної тривоги",
@@ -84,11 +83,11 @@ def air_status(snapshot, scope):
 def post_status(token, channel, active, level):
     message = MESSAGES[active]
     if level == "yellow":
-        message = "🟡 Обухівська громада — повітряна тривога, жовтий рівень"
+        message = "🟡 Жовтий рівень загрози — Обухівська громада"
     elif level == "red":
-        message = "🔴 Обухівська громада — повітряна тривога, червоний рівень"
+        message = "🔴 Червоний рівень загрози — Обухівська громада"
     keyboard = {"inline_keyboard": [[{"text": "Мапа тривог", "url": "https://map.ukrainealarm.com/"}]]}
-    data = urllib.parse.urlencode({"chat_id": channel, "text": message + "\n\n" + SOURCE,
+    data = urllib.parse.urlencode({"chat_id": channel, "text": message,
                                   "disable_web_page_preview": "true", "reply_markup": json.dumps(keyboard)}).encode()
     result = request_json(urllib.request.Request(
         f"https://api.telegram.org/bot{token}/sendMessage", data=data))
