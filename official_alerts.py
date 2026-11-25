@@ -115,11 +115,23 @@ class OfficialMonitor:
         self.version = None
         self.checked = 0
         self.initialized = False
+        self.next_request = 0.0
+
+    def fetch(self, path):
+        # The provider also limits bursts across its endpoints during startup.
+        time.sleep(max(0.0, self.next_request - time.monotonic()))
+        try:
+            return get_api(self.key, path)
+        except urllib.error.HTTPError as exc:
+            print(f"UKRAINEALARM API {path}: HTTP {exc.code}", flush=True)
+            raise
+        finally:
+            self.next_request = time.monotonic() + 12
 
     def poll(self):
         if self.scope is None:
-            self.scope = resolve_scope(get_api(self.key, "regions"))
-        version = get_api(self.key, "alerts/status")["lastActionIndex"]
+            self.scope = resolve_scope(self.fetch("regions"))
+        version = self.fetch("alerts/status")["lastActionIndex"]
         if type(version) is not int:
             raise ValueError("invalid alert version")
         if version == self.version and time.monotonic() - self.checked < 300:
@@ -131,7 +143,7 @@ class OfficialMonitor:
             if not self.initialized:
                 conn.execute("""CREATE TABLE IF NOT EXISTS official_air_state (
                     channel_id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, delivery TEXT NOT NULL)""")
-            state = air_active(get_api(self.key, "alerts"), self.scope)
+            state = air_active(self.fetch("alerts"), self.scope)
             apply_status(conn, self.channel, state, lambda active: post_status(self.token, self.channel, active))
         if not self.initialized:
             print("UKRAINEALARM ready: official community, district and region checked", flush=True)
