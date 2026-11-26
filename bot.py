@@ -239,10 +239,13 @@ def main():
         # Compact message; Python \n creates real line breaks in Telegram.
         place_title = ", ".join(result["places"]) if result["places"] else "Повідомлення"
         clean_text = message_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        source_label = html.escape(source_name)
+        if source_link:
+            source_label = '<a href="' + html.escape(source_link, quote=True) + '">' + source_label + '</a>'
         alert = (
             "🚨 <b>" + html.escape(place_title) + "</b>\n\n"
             + html.escape(clean_text[:3200])
-            + "\n\n📢 " + html.escape(source_name)
+            + "\n\n📢 " + source_label
         )
         # Unknown or changed situations are always delivered.
         content_hash = duplicate_fingerprint(message_text)
@@ -315,12 +318,7 @@ def main():
                                 continue
                         try:
                             payload = {"chat_id": chat_id, "text": alert, "parse_mode": "HTML"}
-                            keyboard = []
-                            if source_link:
-                                keyboard.append([{"text": "🔗 Переглянути джерело", "url": source_link}])
-                            payload["reply_markup"] = json.dumps(
-                                {"inline_keyboard": keyboard}, ensure_ascii=False
-                            )
+                            payload["link_preview_options"] = json.dumps({"is_disabled": True})
                             data = urllib.parse.urlencode(payload).encode()
                             req = urllib.request.Request(
                                 "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
