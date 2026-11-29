@@ -8,6 +8,8 @@ import urllib.request
 
 import psycopg
 
+from admin_notifications import notify_admin
+
 API = "https://api.ukrainealarm.com/api/v3/"
 POLL_SECONDS = 65
 MESSAGES = {
@@ -180,11 +182,13 @@ class OfficialMonitor:
 async def run_official_alerts(key, db_url, channel, token):
     monitor = OfficialMonitor(key, db_url, channel, token)
     failures = 0
+    reported = False
     while True:
         delay = POLL_SECONDS
         try:
             await asyncio.to_thread(monitor.poll)
             failures = 0
+            reported = False
         except Exception as exc:
             failures += 1
             code = getattr(exc, "code", None)
@@ -192,6 +196,9 @@ async def run_official_alerts(key, db_url, channel, token):
             if isinstance(exc, ValueError) and str(exc).startswith("catalog lookup failed for "):
                 reason = str(exc)
             print(f"UKRAINEALARM check failed: {reason}", flush=True)
+            if not reported and (code != 429 or failures >= 2):
+                reported = await asyncio.to_thread(notify_admin,
+                    f"⚠️ Монітор: помилка UkraineAlarm ({reason}). Перевірте Railway.")
             delay = min(300, POLL_SECONDS * failures)
             if code == 429:
                 after = exc.headers.get("Retry-After", "")

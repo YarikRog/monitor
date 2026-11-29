@@ -18,7 +18,10 @@ def notify_admin(message):
             "https://api.telegram.org/bot" + token + "/sendMessage", data=payload
         )
         with urllib.request.urlopen(request, timeout=8) as response:
-            response.read()
+            if json.load(response).get("ok") is not True:
+                print("ADMIN NOTICE rejected by Telegram", flush=True)
+                return False
+        print("ADMIN NOTICE accepted by Telegram", flush=True)
         return True
     except Exception as exc:
         print(f"ADMIN NOTICE failed: {type(exc).__name__}", flush=True)

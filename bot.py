@@ -17,6 +17,7 @@ from telethon.sessions import StringSession
 
 from filter import filter_message
 from threat_classifier import classify_alert, WINDOW_SECONDS
+from admin_notifications import notify_admin
 from official_alerts import run_official_alerts
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -150,6 +151,15 @@ def main():
     if not db_url or not token:
         raise SystemExit("Collector needs DATABASE_URL and BOT_TOKEN")
 
+    last_admin_notice = {}
+
+    def report_error(category, message):
+        now = time.monotonic()
+        previous = last_admin_notice.get(category)
+        if previous is None or now - previous >= 600:
+            last_admin_notice[category] = now
+            notify_admin(message)
+
     # Resolve channel username to numeric chat ID once. Dedup tables use BIGINT.
     channel_target = None
     channel_setting = os.environ.get("ALERT_CHANNEL", "").strip()
@@ -179,6 +189,9 @@ def main():
             print(f"CHANNEL TARGET ERROR: {type(exc).__name__}; channel disabled", flush=True)
             print("❌ 📢 Канал не підключено: перевірте ALERT_CHANNEL та права бота.")
 
+
+    if not channel_target:
+        report_error("channel", "❌ Монітор: канал публікацій недоступний. Перевірте ALERT_CHANNEL і логи Railway.")
 
     if channel_target:
         with psycopg.connect(db_url, autocommit=True) as conn:
@@ -380,12 +393,20 @@ def main():
                         raise
         except psycopg.Error as exc:
             print("Database error: " + type(exc).__name__, flush=True)
-            print("❌ 📡 Помилка бази даних моніторингу: " + type(exc).__name__ + ". Перевірте логи Railway.")
+            await asyncio.to_thread(report_error, "database",
+                f"❌ Монітор: помилка бази даних ({type(exc).__name__}). Перевірте Railway.")
 
     @client.on(events.NewMessage(chats=sources))
     async def handle_new_message(event):
-        async with delivery_lock:
-            await process_new_message(event)
+        try:
+            async with delivery_lock:
+                await process_new_message(event)
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            reason = f"HTTP {code}" if code else type(exc).__name__
+            await asyncio.to_thread(report_error, "telegram",
+                f"❌ Монітор: помилка обробки допису ({reason}). Перевірте Railway.")
+            raise
 
     print(f"Мониторинг запускается. Источников: {len(sources)}")
     for source in sources:
@@ -506,6 +527,8 @@ def main():
                         print(f"POLL ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
                 if successful_sources != len(sources):
                     print(f"POLL PARTIAL: checked={successful_sources}/{len(sources)}; heartbeat not updated", flush=True)
+                    await asyncio.to_thread(report_error, "poll",
+                        "⚠️ Монітор: не всі джерела пройшли перевірку. Перевірте Railway.")
                 # Do not mark a failed/partial pass healthy.
                 if channels and successful_sources == len(channels) and len(channels) == len(sources):
                     try:
@@ -527,6 +550,8 @@ def main():
 
         client.loop.run_until_complete(check_sources())
         client.loop.create_task(poll_missed_messages())
+        client.loop.create_task(asyncio.to_thread(notify_admin,
+            "✅ Колектор «Обухів | Монітор» запустився на Railway."))
         if os.environ.get("RUN_STARTUP_AUDIT", "").strip() == "1":
             client.loop.run_until_complete(audit_recent_messages())
         try:
