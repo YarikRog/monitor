@@ -366,4 +366,4 @@ def main():
 
 
 if __name__ == "__main__":
-    print("Subscriber bot disabled. Alerts are published to the channel.", flush=True)
+    main()
