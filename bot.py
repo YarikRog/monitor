@@ -143,12 +143,6 @@ def main():
     if not db_url or not token:
         raise SystemExit("Collector needs DATABASE_URL and BOT_TOKEN")
 
-    official_reply_sources = {
-        name.strip().lstrip("@").casefold()
-        for name in os.environ.get("OFFICIAL_CIVIL_REPLY_SOURCES", "").split(",")
-        if name.strip()
-    }
-
     # Resolve channel username to numeric chat ID once. Dedup tables use BIGINT.
     channel_target = None
     channel_setting = os.environ.get("ALERT_CHANNEL", "").strip()
@@ -179,7 +173,7 @@ def main():
             print("❌ 📢 Канал не підключено: перевірте ALERT_CHANNEL та права бота.")
 
 
-    if official_reply_sources and channel_target:
+    if channel_target:
         with psycopg.connect(db_url, autocommit=True) as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS delivered_alerts (
                 source_id BIGINT NOT NULL, message_id BIGINT NOT NULL,
@@ -268,7 +262,6 @@ def main():
 
         # Public channel posts have a stable t.me link; private sources may not.
         source_username = getattr(chat, "username", None)
-        preserve_reply = bool(source_username and source_username.casefold() in official_reply_sources)
         source_link = (
             f"https://t.me/{source_username}/{event.id}"
             if source_username else None
@@ -348,19 +341,14 @@ def main():
                     try:
                         payload = {"chat_id": chat_id, "text": alert, "parse_mode": "HTML"}
                         payload["link_preview_options"] = json.dumps({"is_disabled": True})
-                        if preserve_reply:
-                            add_reply_parameters(conn, payload, event)
+                        add_reply_parameters(conn, payload, event)
                         data = urllib.parse.urlencode(payload).encode()
                         req = urllib.request.Request(
                             "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
-                        if preserve_reply:
-                            published_id = await asyncio.to_thread(send_channel_message, req)
-                            conn.execute("""UPDATE delivered_alerts SET published_message_id=%s
-                                WHERE source_id=%s AND message_id=%s AND chat_id=%s""",
-                                (published_id, event.chat_id, event.id, chat_id))
-                        else:
-                            await asyncio.to_thread(
-                                lambda: urllib.request.urlopen(req, timeout=20).close())
+                        published_id = await asyncio.to_thread(send_channel_message, req)
+                        conn.execute("""UPDATE delivered_alerts SET published_message_id=%s
+                            WHERE source_id=%s AND message_id=%s AND chat_id=%s""",
+                            (published_id, event.chat_id, event.id, chat_id))
                         record_filter_decision(event.chat_id, event.id, "channel_sent", result["places"], message_text=message_text)
                         print(f"Alert sent: source={event.chat_id}, id={event.id}, channel={chat_id}", flush=True)
                     except Exception as exc:
