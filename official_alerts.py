@@ -8,8 +8,6 @@ import urllib.request
 
 import psycopg
 
-from admin_notifications import notify_admin
-
 API = "https://api.ukrainealarm.com/api/v3/"
 POLL_SECONDS = 65
 MESSAGES = {
@@ -100,7 +98,7 @@ def post_status(token, channel, active, level, duration=None):
         raise ValueError("unexpected Telegram response")
 
 
-def apply_status(conn, channel, active, publish, level=None, observed_at=None, initial_started_at=None, retry_forbidden=True):
+def apply_status(conn, channel, active, publish, level=None, observed_at=None):
     row = conn.execute("SELECT active, delivery, alert_level, started_at, duration_seconds FROM official_air_state WHERE channel_id=%s",
                        (channel,)).fetchone()
     if row is None and not active:
@@ -109,7 +107,7 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None, i
     if row and row[0] == active and row[2] == level and row[1] != "retry":
         return
     observed_at = observed_at or datetime.now(timezone.utc)
-    started_at = initial_started_at if active else None
+    started_at = None
     duration = None
     if active and row:
         started_at = row[3] if row[0] else observed_at
@@ -128,7 +126,7 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None, i
     try:
         publish(active, level, duration)
     except urllib.error.HTTPError as exc:
-        if 400 <= exc.code < 500 and (exc.code != 403 or retry_forbidden):
+        if 400 <= exc.code < 500:
             conn.execute("UPDATE official_air_state SET delivery='retry' WHERE channel_id=%s",
                          (channel,))
         raise
@@ -173,40 +171,10 @@ class OfficialMonitor:
         self.initialized = True
 
     def deliver(self, conn, active, level, observed_at):
-        channel_error = None
+        def publish(active, level, duration):
+            post_status(self.token, self.channel, active, level, duration)
 
-        def send(chat_id, initial_started_at=None):
-            def publish(active, level, duration):
-                post_status(self.token, chat_id, active, level, duration)
-
-            apply_status(conn, chat_id, active, publish, level, observed_at,
-                         initial_started_at, retry_forbidden=chat_id == self.channel)
-
-        try:
-            send(self.channel)
-        except (OSError, ValueError) as exc:
-            if getattr(exc, "code", None) == 429:
-                raise
-            channel_error = exc
-
-        started_at = conn.execute(
-            "SELECT started_at FROM official_air_state WHERE channel_id=%s", (self.channel,)
-        ).fetchone()[0]
-        subscribers = conn.execute("SELECT chat_id FROM subscribers WHERE active AND chat_id > 0")
-        failed = 0
-        for (chat_id,) in subscribers:
-            if chat_id == self.channel:
-                continue
-            try:
-                send(chat_id, started_at)
-            except (OSError, ValueError) as exc:
-                if getattr(exc, "code", None) == 429:
-                    raise
-                failed += 1
-        if failed:
-            print(f"UKRAINEALARM private deliveries failed: {failed}", flush=True)
-        if channel_error:
-            raise channel_error
+        apply_status(conn, self.channel, active, publish, level, observed_at)
 
 
 async def run_official_alerts(key, db_url, channel, token):
@@ -229,7 +197,4 @@ async def run_official_alerts(key, db_url, channel, token):
                 after = exc.headers.get("Retry-After", "")
                 if after.isdecimal():
                     delay = max(delay, int(after))
-            if failures == 1:
-                await asyncio.to_thread(notify_admin,
-                    "⚠️ UkraineAlarm: перевірка або публікація не підтверджена. Перевірте Railway.")
         await asyncio.sleep(delay)

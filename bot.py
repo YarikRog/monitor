@@ -17,7 +17,6 @@ from telethon.sessions import StringSession
 
 from filter import filter_message
 from threat_classifier import classify_alert, WINDOW_SECONDS
-from admin_notifications import notify_admin, notify_startup
 from official_alerts import run_official_alerts
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -145,10 +144,10 @@ def main():
                 print(f"CHANNEL TARGET NETWORK ERROR: {type(exc).__name__}; using numeric ID {channel_target}", flush=True)
             else:
                 print(f"CHANNEL TARGET NETWORK ERROR: {type(exc).__name__}; username unresolved", flush=True)
-                notify_admin("❌ 📢 Тимчасово не вдалося визначити канал через мережеву помилку.")
+                print("❌ 📢 Тимчасово не вдалося визначити канал через мережеву помилку.")
         except Exception as exc:
             print(f"CHANNEL TARGET ERROR: {type(exc).__name__}; channel disabled", flush=True)
-            notify_admin("❌ 📢 Канал не підключено: перевірте ALERT_CHANNEL та права бота.")
+            print("❌ 📢 Канал не підключено: перевірте ALERT_CHANNEL та права бота.")
 
 
     # Diagnostic storage only: failures must never block alert delivery.
@@ -254,6 +253,9 @@ def main():
             result["places"][0] + "|" + alert_type
             if alert_type == "place_ping" and len(result["places"]) == 1 else None
         )
+        if not channel_target:
+            return
+        chat_id = channel_target
         try:
             with psycopg.connect(db_url, autocommit=True) as conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS recent_alert_content (
@@ -268,73 +270,60 @@ def main():
                     chat_id BIGINT NOT NULL, place_key TEXT NOT NULL,
                     first_seen DOUBLE PRECISION NOT NULL,
                     PRIMARY KEY(chat_id, place_key))""")
-                # Optional channel publication: one Bot API send per source post,
-                # independent of the number of channel subscribers.
-                # Keep existing private delivery until the migration is confirmed.
-                targets = [(chat_id, False) for (chat_id,) in conn.execute(
-                    "SELECT chat_id FROM subscribers WHERE active=TRUE")]
-                if channel_target:
-                    targets.insert(0, (channel_target, True))
-                for chat_id, is_channel in targets:
-                    with conn.transaction():
-                        claimed = conn.execute("""INSERT INTO delivered_alerts
-                            (source_id, message_id, chat_id) VALUES (%s,%s,%s)
-                            ON CONFLICT DO NOTHING RETURNING chat_id""",
-                            (event.chat_id, event.id, chat_id)).fetchone()
-                        if not claimed:
-                            if is_channel:
-                                record_filter_decision(event.chat_id, event.id, "already_processed", result["places"], message_text=message_text)
-                            continue
-                        if cooldown_key:
-                            now = time.time()
-                            row = conn.execute("""INSERT INTO recent_place_pings
-                                (chat_id, place_key, first_seen) VALUES (%s, %s, %s)
-                                ON CONFLICT (chat_id, place_key) DO UPDATE
-                                SET first_seen=EXCLUDED.first_seen
-                                WHERE recent_place_pings.first_seen < EXCLUDED.first_seen - %s
-                                RETURNING place_key""",
-                                (chat_id, cooldown_key, now, WINDOW_SECONDS)).fetchone()
-                            if not row:
-                                if is_channel:
-                                    record_filter_decision(event.chat_id, event.id, "suppressed_cooldown", result["places"], message_text=message_text)
-                                print(f"THREAT DUPLICATE suppressed: key={cooldown_key}, subscriber={chat_id}", flush=True)
-                                continue
-                        if content_hash:
-                            # Atomic database claim protects against concurrent live/poll handlers.
-                            now = time.time()
-                            row = conn.execute("""INSERT INTO recent_alert_content
-                                (chat_id, content_hash, source_id, first_seen)
-                                VALUES (%s, %s, %s, %s)
-                                ON CONFLICT (chat_id, content_hash) DO UPDATE
-                                SET source_id=EXCLUDED.source_id,
-                                    first_seen=EXCLUDED.first_seen
-                                WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 90
-                                RETURNING source_id""",
-                                (chat_id, content_hash, event.chat_id, now)).fetchone()
-                            if not row:
-                                if is_channel:
-                                    record_filter_decision(event.chat_id, event.id, "suppressed_same_content", result["places"], message_text=message_text)
-                                print(f"CONTENT DUPLICATE suppressed: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
-                                continue
-                        try:
-                            payload = {"chat_id": chat_id, "text": alert, "parse_mode": "HTML"}
-                            payload["link_preview_options"] = json.dumps({"is_disabled": True})
-                            data = urllib.parse.urlencode(payload).encode()
-                            req = urllib.request.Request(
-                                "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
-                            await __import__("asyncio").to_thread(
-                                lambda: urllib.request.urlopen(req, timeout=20).close())
-                            if is_channel:
-                                record_filter_decision(event.chat_id, event.id, "channel_sent", result["places"], message_text=message_text)
-                            print(f"Alert sent: source={event.chat_id}, id={event.id}, subscriber={chat_id}", flush=True)
-                        except Exception as exc:
-                            if is_channel:
-                                record_filter_decision(event.chat_id, event.id, "channel_send_failed", result["places"], type(exc).__name__, message_text=message_text)
-                            print(f"Alert delivery failed: source={event.chat_id}, id={event.id}, error={type(exc).__name__}", flush=True)
-                            raise
+                with conn.transaction():
+                    claimed = conn.execute("""INSERT INTO delivered_alerts
+                        (source_id, message_id, chat_id) VALUES (%s,%s,%s)
+                        ON CONFLICT DO NOTHING RETURNING chat_id""",
+                        (event.chat_id, event.id, chat_id)).fetchone()
+                    if not claimed:
+                        record_filter_decision(event.chat_id, event.id, "already_processed", result["places"], message_text=message_text)
+                        return
+                    if cooldown_key:
+                        now = time.time()
+                        row = conn.execute("""INSERT INTO recent_place_pings
+                            (chat_id, place_key, first_seen) VALUES (%s, %s, %s)
+                            ON CONFLICT (chat_id, place_key) DO UPDATE
+                            SET first_seen=EXCLUDED.first_seen
+                            WHERE recent_place_pings.first_seen < EXCLUDED.first_seen - %s
+                            RETURNING place_key""",
+                            (chat_id, cooldown_key, now, WINDOW_SECONDS)).fetchone()
+                        if not row:
+                            record_filter_decision(event.chat_id, event.id, "suppressed_cooldown", result["places"], message_text=message_text)
+                            print(f"THREAT DUPLICATE suppressed: key={cooldown_key}, channel={chat_id}", flush=True)
+                            return
+                    if content_hash:
+                        # Atomic database claim protects against concurrent live/poll handlers.
+                        now = time.time()
+                        row = conn.execute("""INSERT INTO recent_alert_content
+                            (chat_id, content_hash, source_id, first_seen)
+                            VALUES (%s, %s, %s, %s)
+                            ON CONFLICT (chat_id, content_hash) DO UPDATE
+                            SET source_id=EXCLUDED.source_id,
+                                first_seen=EXCLUDED.first_seen
+                            WHERE recent_alert_content.first_seen < EXCLUDED.first_seen - 90
+                            RETURNING source_id""",
+                            (chat_id, content_hash, event.chat_id, now)).fetchone()
+                        if not row:
+                            record_filter_decision(event.chat_id, event.id, "suppressed_same_content", result["places"], message_text=message_text)
+                            print(f"CONTENT DUPLICATE suppressed: source={event.chat_id}, id={event.id}, channel={chat_id}", flush=True)
+                            return
+                    try:
+                        payload = {"chat_id": chat_id, "text": alert, "parse_mode": "HTML"}
+                        payload["link_preview_options"] = json.dumps({"is_disabled": True})
+                        data = urllib.parse.urlencode(payload).encode()
+                        req = urllib.request.Request(
+                            "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
+                        await __import__("asyncio").to_thread(
+                            lambda: urllib.request.urlopen(req, timeout=20).close())
+                        record_filter_decision(event.chat_id, event.id, "channel_sent", result["places"], message_text=message_text)
+                        print(f"Alert sent: source={event.chat_id}, id={event.id}, channel={chat_id}", flush=True)
+                    except Exception as exc:
+                        record_filter_decision(event.chat_id, event.id, "channel_send_failed", result["places"], type(exc).__name__, message_text=message_text)
+                        print(f"Alert delivery failed: source={event.chat_id}, id={event.id}, error={type(exc).__name__}", flush=True)
+                        raise
         except psycopg.Error as exc:
             print("Database error: " + type(exc).__name__, flush=True)
-            notify_admin("❌ 📡 Помилка бази даних моніторингу: " + type(exc).__name__ + ". Перевірте логи Railway.")
+            print("❌ 📡 Помилка бази даних моніторингу: " + type(exc).__name__ + ". Перевірте логи Railway.")
 
     @client.on(events.NewMessage(chats=sources))
     async def handle_new_message(event):
@@ -344,7 +333,7 @@ def main():
     print(f"Мониторинг запускается. Источников: {len(sources)}")
     for source in sources:
         print(f" - {source}")
-    print("Режим рассылки: активные подписчики + канал, если задан ALERT_CHANNEL.")
+    print("Режим рассылки: только ALERT_CHANNEL.")
 
     if session_string:
         print("Используется TELEGRAM_SESSION из переменных окружения.")
@@ -476,10 +465,9 @@ def main():
                 run_official_alerts(alarm_key, db_url, channel_target, token)
             )
         elif alarm_key:
-            notify_admin("UkraineAlarm: для офіційних повідомлень потрібен доступний ALERT_CHANNEL.")
+            print("UkraineAlarm: для офіційних повідомлень потрібен доступний ALERT_CHANNEL.")
 
         client.loop.run_until_complete(check_sources())
-        notify_startup("✅ 📡 Обухів Монітор: моніторинг підключено до Telegram на Railway. Перевірка джерел завершена.")
         client.loop.create_task(poll_missed_messages())
         if os.environ.get("RUN_STARTUP_AUDIT", "").strip() == "1":
             client.loop.run_until_complete(audit_recent_messages())

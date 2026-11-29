@@ -103,28 +103,19 @@ class PublicationTests(unittest.TestCase):
         self.apply(True)
         self.assertEqual(self.publish.call_count, 2)
 
-    def test_channel_and_private_lifecycle(self):
+    def test_deliver_only_to_channel(self):
         self.conn.execute("CREATE TEMP TABLE subscribers (chat_id BIGINT, active BOOLEAN)")
-        self.conn.execute("INSERT INTO subscribers VALUES (11, TRUE), (12, TRUE), (13, FALSE)")
+        self.conn.execute("INSERT INTO subscribers VALUES (11, TRUE)")
         monitor = OfficialMonitor("mock", "", -100, "mock")
         start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        received = []
-
-        def publish(token, chat_id, active, level, duration):
-            if chat_id == 11:
-                raise urllib.error.HTTPError("mock", 403, "blocked", {}, None)
-            received.append((chat_id, active, level, duration))
-
-        with patch("official_alerts.post_status", side_effect=publish) as post:
+        with patch("official_alerts.post_status") as post:
             monitor.deliver(self.conn, False, None, start)
             monitor.deliver(self.conn, True, "yellow", start)
             monitor.deliver(self.conn, True, "yellow", start)
             monitor.deliver(self.conn, True, "red", start + timedelta(minutes=10))
             monitor.deliver(self.conn, False, None, start + timedelta(minutes=20))
-
-        self.assertEqual([c.args[1] for c in post.call_args_list].count(11), 3)
-        self.assertEqual(received, [
-            (chat_id, active, level, duration)
-            for active, level, duration in ((True, "yellow", None), (True, "red", None), (False, None, 1200))
-            for chat_id in (-100, 12)
+        self.assertEqual([call.args for call in post.call_args_list], [
+            ("mock", -100, True, "yellow", None),
+            ("mock", -100, True, "red", None),
+            ("mock", -100, False, None, 1200),
         ])
