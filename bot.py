@@ -96,13 +96,20 @@ def add_reply_parameters(conn, payload, event):
     source_id = utils.get_peer_id(peer) if peer is not None else event.chat_id
     parent = conn.execute("""SELECT published_message_id FROM delivered_alerts
         WHERE source_id=%s AND message_id=%s AND chat_id=%s
-          AND published_message_id IS NOT NULL""",
+          AND published_message_id IS NOT NULL
+          AND reply_saved_at > NOW() - INTERVAL '30 days'""",
         (source_id, reply.reply_to_msg_id, payload["chat_id"])).fetchone()
     if parent:
         payload["reply_parameters"] = json.dumps({
             "message_id": parent[0],
             "allow_sending_without_reply": True,
         })
+
+
+def prune_reply_links(conn):
+    return conn.execute("""UPDATE delivered_alerts
+        SET published_message_id=NULL, reply_saved_at=NULL
+        WHERE reply_saved_at <= NOW() - INTERVAL '30 days'""").rowcount
 
 
 def send_channel_message(request):
@@ -180,6 +187,22 @@ def main():
                 chat_id BIGINT NOT NULL,
                 PRIMARY KEY(source_id, message_id, chat_id))""")
             conn.execute("ALTER TABLE delivered_alerts ADD COLUMN IF NOT EXISTS published_message_id BIGINT")
+            conn.execute("ALTER TABLE delivered_alerts ADD COLUMN IF NOT EXISTS reply_saved_at TIMESTAMPTZ")
+            conn.execute("""UPDATE delivered_alerts SET reply_saved_at=NOW()
+                WHERE published_message_id IS NOT NULL AND reply_saved_at IS NULL""")
+
+    def clean_reply_links():
+        if not channel_target:
+            return
+        try:
+            with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+                count = prune_reply_links(conn)
+            print(f"REPLY RETENTION OK: cleared={count}", flush=True)
+        except psycopg.Error as exc:
+            print(f"REPLY RETENTION ERROR: {type(exc).__name__}", flush=True)
+
+    clean_reply_links()
+
 
     # Diagnostic storage only: failures must never block alert delivery.
     def record_filter_decision(source_id, message_id, decision, places=(), detail=None, message_text=None):
@@ -346,7 +369,7 @@ def main():
                         req = urllib.request.Request(
                             "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
                         published_id = await asyncio.to_thread(send_channel_message, req)
-                        conn.execute("""UPDATE delivered_alerts SET published_message_id=%s
+                        conn.execute("""UPDATE delivered_alerts SET published_message_id=%s, reply_saved_at=NOW()
                             WHERE source_id=%s AND message_id=%s AND chat_id=%s""",
                             (published_id, event.chat_id, event.id, chat_id))
                         record_filter_decision(event.chat_id, event.id, "channel_sent", result["places"], message_text=message_text)
@@ -447,6 +470,7 @@ def main():
             while True:
                 if time.monotonic() - last_journal_prune >= 86400:
                     prune_filter_journal()
+                    clean_reply_links()
                     last_journal_prune = time.monotonic()
                 successful_sources = 0
                 for source, entity, source_id in channels:

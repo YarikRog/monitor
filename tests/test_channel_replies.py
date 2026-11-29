@@ -43,3 +43,34 @@ class ChannelReplyTests(unittest.TestCase):
         response = io.BytesIO(b'{"ok":true,"result":{"message_id":420}}')
         with patch("bot.urllib.request.urlopen", return_value=response):
             self.assertEqual(send_channel_message(object()), 420)
+
+
+class ReplyRetentionTests(unittest.TestCase):
+    def test_prune_preserves_dedup_records(self):
+        import os
+
+        import psycopg
+
+        from bot import prune_reply_links
+
+        dsn = os.getenv("INVITE_TEST_DSN")
+        if not dsn:
+            self.skipTest("requires isolated PostgreSQL")
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute("""CREATE TEMP TABLE delivered_alerts (
+                source_id BIGINT, message_id BIGINT, chat_id BIGINT,
+                published_message_id BIGINT, reply_saved_at TIMESTAMPTZ,
+                PRIMARY KEY (source_id, message_id, chat_id))""")
+            conn.execute("""INSERT INTO delivered_alerts VALUES
+                (-100, 1, -200, 101, NOW() - INTERVAL '31 days'),
+                (-100, 2, -200, 102, NOW() - INTERVAL '29 days'),
+                (-100, 3, -200, NULL, NULL)""")
+            old = SimpleNamespace(chat_id=-100, reply_to=SimpleNamespace(reply_to_msg_id=1))
+            payload = {"chat_id": -200}
+            add_reply_parameters(conn, payload, old)
+            self.assertNotIn("reply_parameters", payload)
+            self.assertEqual(prune_reply_links(conn), 1)
+            self.assertEqual(prune_reply_links(conn), 0)
+            rows = conn.execute("""SELECT message_id, published_message_id
+                FROM delivered_alerts ORDER BY message_id""").fetchall()
+            self.assertEqual(rows, [(1, None), (2, 102), (3, None)])
