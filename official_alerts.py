@@ -171,6 +171,7 @@ class OfficialMonitor:
         if not self.initialized:
             print("UKRAINEALARM ready: official community, district and region checked", flush=True)
         self.initialized = True
+        return True
 
     def deliver(self, conn, active, level, observed_at):
         def publish(active, level, duration):
@@ -186,9 +187,15 @@ async def run_official_alerts(key, db_url, channel, token):
     while True:
         delay = POLL_SECONDS
         try:
-            await asyncio.to_thread(monitor.poll)
-            failures = 0
-            reported = False
+            refreshed = await asyncio.to_thread(monitor.poll)
+            if refreshed:
+                if failures:
+                    print("UKRAINEALARM recovered: official status checked", flush=True)
+                    if reported:
+                        await asyncio.to_thread(notify_admin,
+                            "✅ Монітор: перевірку офіційного статусу UkraineAlarm відновлено.")
+                failures = 0
+                reported = False
         except Exception as exc:
             failures += 1
             code = getattr(exc, "code", None)
@@ -199,8 +206,8 @@ async def run_official_alerts(key, db_url, channel, token):
             if not reported and (code != 429 or failures >= 2):
                 reported = await asyncio.to_thread(notify_admin,
                     f"⚠️ Монітор: помилка UkraineAlarm ({reason}). Перевірте Railway.")
-            delay = min(300, POLL_SECONDS * failures)
-            if code == 429:
+            delay = POLL_SECONDS if code in (502, 503, 504) else min(300, POLL_SECONDS * failures)
+            if code in (429, 503) and exc.headers is not None:
                 after = exc.headers.get("Retry-After", "")
                 if after.isdecimal():
                     delay = max(delay, int(after))
