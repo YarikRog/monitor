@@ -193,6 +193,11 @@ def main():
     if not channel_target:
         report_error("channel", "❌ Монітор: канал публікацій недоступний. Перевірте ALERT_CHANNEL і логи Railway.")
 
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS service_health (
+            service TEXT PRIMARY KEY, last_ok TIMESTAMPTZ NOT NULL)""")
+        conn.execute("DELETE FROM service_health WHERE service='collector_caught_up'")
+
     if channel_target:
         with psycopg.connect(db_url, autocommit=True) as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS delivered_alerts (
@@ -482,11 +487,7 @@ def main():
 
             # Heartbeat is written only after a full polling pass.
             # Subscriber service checks its freshness without contacting Telegram.
-            with psycopg.connect(db_url, autocommit=True) as conn:
-                conn.execute("""CREATE TABLE IF NOT EXISTS service_health (
-                    service TEXT PRIMARY KEY,
-                    last_ok TIMESTAMPTZ NOT NULL
-                )""")
+            # The service-health table is initialized before starting either task.
             last_journal_prune = time.monotonic()
             while True:
                 if time.monotonic() - last_journal_prune >= 86400:
@@ -494,6 +495,7 @@ def main():
                     clean_reply_links()
                     last_journal_prune = time.monotonic()
                 successful_sources = 0
+                has_backlog = False
                 for source, entity, source_id in channels:
                     try:
                         with psycopg.connect(db_url, autocommit=True) as conn:
@@ -522,9 +524,21 @@ def main():
                             cursor = msg.id
                         successful_sources += 1
                         if len(messages) == 100:
+                            has_backlog = True
                             print(f"POLL BACKLOG: {source} batch=100", flush=True)
                     except Exception as exc:
                         print(f"POLL ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
+                complete_pass = bool(channels) and successful_sources == len(sources)
+                try:
+                    with psycopg.connect(db_url, autocommit=True) as conn:
+                        if complete_pass and not has_backlog:
+                            conn.execute("""INSERT INTO service_health(service, last_ok)
+                                VALUES ('collector_caught_up', NOW())
+                                ON CONFLICT(service) DO UPDATE SET last_ok=EXCLUDED.last_ok""")
+                        else:
+                            conn.execute("DELETE FROM service_health WHERE service='collector_caught_up'")
+                except psycopg.Error as exc:
+                    print(f"FOLLOW-UP HEARTBEAT ERROR: {type(exc).__name__}", flush=True)
                 if successful_sources != len(sources):
                     print(f"POLL PARTIAL: checked={successful_sources}/{len(sources)}; heartbeat not updated", flush=True)
                     await asyncio.to_thread(report_error, "poll",
