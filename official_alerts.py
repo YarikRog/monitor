@@ -12,6 +12,8 @@ from admin_notifications import notify_admin
 
 API = "https://api.ukrainealarm.com/api/v3/"
 POLL_SECONDS = 65
+FOLLOWUP_DELAY_SECONDS = 600
+FOLLOWUP_WINDOW_SECONDS = 180
 MESSAGES = {
     True: "⚠️ Обухівська громада — повітряна тривога",
     False: "🟢 Обухівська громада — відбій повітряної тривоги",
@@ -81,6 +83,13 @@ def air_status(snapshot, scope):
     return active, level
 
 
+def followup_text(level):
+    icon = {"yellow": "🟡", "red": "🔴"}[level]
+    return (f"{icon} Повітряна тривога триває. За останні 10 хвилин у джерелах, "
+            "які відстежує Обухівський монітор, не було нових повідомлень щодо нашої громади. "
+            "Дочекайтеся офіційного відбою.")
+
+
 def post_status(token, channel, active, level, duration=None):
     message = MESSAGES[active]
     if level == "yellow":
@@ -91,6 +100,10 @@ def post_status(token, channel, active, level, duration=None):
         hours, minutes = divmod(duration // 60, 60)
         elapsed = f"{hours} год {minutes} хв" if hours else f"{minutes} хв"
         message += f"\n⏱ Тривалість тривоги: приблизно {elapsed}" if duration >= 60 else "\n⏱ Тривалість тривоги: менше хвилини"
+    post_alert_message(token, channel, message)
+
+
+def post_alert_message(token, channel, message):
     keyboard = {"inline_keyboard": [[{"text": "Мапа тривог", "url": "https://map.ukrainealarm.com/"}]]}
     data = urllib.parse.urlencode({"chat_id": channel, "text": message,
                                   "disable_web_page_preview": "true", "reply_markup": json.dumps(keyboard)}).encode()
@@ -106,13 +119,16 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None):
     if row is None and not active:
         conn.execute("INSERT INTO official_air_state (channel_id, active, delivery) VALUES (%s, FALSE, 'baseline')", (channel,))
         return
-    if row and row[0] == active and row[2] == level and row[1] != "retry":
-        return
     observed_at = observed_at or datetime.now(timezone.utc)
+    if row and row[0] == active and row[2] == level and row[1] != "retry":
+        if active and row[3] is None:
+            conn.execute("UPDATE official_air_state SET started_at=%s WHERE channel_id=%s",
+                         (observed_at, channel))
+        return
     started_at = None
     duration = None
-    if active and row:
-        started_at = row[3] if row[0] else observed_at
+    if active:
+        started_at = (row[3] if row and row[0] else None) or observed_at
     elif not active and row:
         if row[0] and row[3] and observed_at >= row[3]:
             duration = int((observed_at - row[3]).total_seconds())
@@ -123,6 +139,8 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None):
         VALUES (%s,%s,'uncertain',%s,%s,%s)
         ON CONFLICT(channel_id) DO UPDATE SET active=EXCLUDED.active, delivery='uncertain',
         alert_level=EXCLUDED.alert_level, started_at=EXCLUDED.started_at,
+        followup_claimed=CASE WHEN official_air_state.active AND EXCLUDED.active
+                              THEN official_air_state.followup_claimed ELSE FALSE END,
         duration_seconds=EXCLUDED.duration_seconds""",
         (channel, active, level, started_at, duration))
     try:
@@ -134,6 +152,36 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None):
         raise
     conn.execute("UPDATE official_air_state SET delivery='sent' WHERE channel_id=%s", (channel,))
     print("UKRAINEALARM official update accepted", flush=True)
+
+
+def maybe_publish_followup(conn, channel, active, level, observed_at, publish):
+    if not active or level not in {"red", "yellow"}:
+        return False
+    # Use the same PostgreSQL state and advisory lock as official status delivery.
+    # Claim before sending: an ambiguous Telegram result must not produce a duplicate.
+    row = conn.execute("""UPDATE official_air_state AS state
+        SET followup_claimed=TRUE
+        WHERE state.channel_id=%s AND state.active AND state.alert_level=%s
+          AND state.delivery='sent' AND NOT state.followup_claimed
+          AND %s >= state.started_at + %s * INTERVAL '1 second'
+          AND %s < state.started_at + %s * INTERVAL '1 second'
+          AND EXISTS (SELECT 1 FROM service_health AS h
+                      WHERE h.service='collector_caught_up'
+                        AND h.last_ok >= state.started_at + %s * INTERVAL '1 second'
+                        AND h.last_ok >= NOW() - INTERVAL '90 seconds')
+          AND NOT EXISTS (SELECT 1 FROM delivered_alerts AS d
+                          WHERE d.chat_id=state.channel_id AND d.published_message_id IS NOT NULL
+                            AND d.reply_saved_at >= state.started_at)
+          AND NOT EXISTS (SELECT 1 FROM filter_decisions AS f
+                          WHERE f.decision='matched' AND f.created_at >=
+                                %s - INTERVAL '10 minutes')
+        RETURNING state.channel_id""", (channel, level, observed_at, FOLLOWUP_DELAY_SECONDS,
+             observed_at, FOLLOWUP_DELAY_SECONDS + FOLLOWUP_WINDOW_SECONDS,
+             FOLLOWUP_DELAY_SECONDS, observed_at)).fetchone()
+    if not row:
+        return False
+    publish(followup_text(level))
+    return True
 
 
 class OfficialMonitor:
@@ -165,7 +213,8 @@ class OfficialMonitor:
                 conn.execute("ALTER TABLE official_air_state ADD COLUMN IF NOT EXISTS alert_level TEXT")
                 conn.execute("""ALTER TABLE official_air_state
                     ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
-                    ADD COLUMN IF NOT EXISTS duration_seconds BIGINT""")
+                    ADD COLUMN IF NOT EXISTS duration_seconds BIGINT,
+                    ADD COLUMN IF NOT EXISTS followup_claimed BOOLEAN NOT NULL DEFAULT FALSE""")
             active, level = air_status(self.fetch("alerts"), self.scope)
             self.deliver(conn, active, level, datetime.now(timezone.utc))
         if not self.initialized:
@@ -178,6 +227,11 @@ class OfficialMonitor:
             post_status(self.token, self.channel, active, level, duration)
 
         apply_status(conn, self.channel, active, publish, level, observed_at)
+        try:
+            maybe_publish_followup(conn, self.channel, active, level, observed_at,
+                                   lambda text: post_alert_message(self.token, self.channel, text))
+        except Exception as exc:
+            print(f"UKRAINEALARM follow-up failed: {type(exc).__name__}", flush=True)
 
 
 async def run_official_alerts(key, db_url, channel, token):
