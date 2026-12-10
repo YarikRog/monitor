@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime, timezone
 import hashlib
 import html
 import re
@@ -18,6 +19,7 @@ from telethon.sessions import StringSession
 from filter import filter_message
 from threat_classifier import classify_alert, WINDOW_SECONDS
 from admin_notifications import notify_admin
+from monitor_notices import MAX_POST_AGE_SECONDS, MonitorNotices, source_label
 from official_alerts import run_official_alerts
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -265,16 +267,19 @@ def main():
 
     # Serialize live events and polling to prevent PostgreSQL transaction contention.
     delivery_lock = asyncio.Lock()
+    notices = MonitorNotices(notify_admin)
+    source_names = {}
 
     async def process_new_message(event):
         message_text = event.raw_text or ""
         # Safety: historical recovery is for diagnostics, never a delayed air-threat broadcast.
         # Apply to BOTH live events and polling so a reconnect cannot spam subscribers.
         message_date = getattr(event, "date", None)
+        notice_key = (event.chat_id, event.id)
         if message_date is not None:
-            from datetime import datetime, timezone
             age_seconds = (datetime.now(timezone.utc) - message_date).total_seconds()
-            if age_seconds > 300:
+            if age_seconds >= MAX_POST_AGE_SECONDS:
+                notices.expired(notice_key, age_seconds)
                 record_filter_decision(event.chat_id, event.id, "skipped_stale",
                                        detail=f"age_seconds={int(age_seconds)}",
                                        message_text=message_text)
@@ -292,6 +297,9 @@ def main():
 
         source_name = getattr(chat, "title", None) or getattr(chat, "username", None)
         source_name = source_name or str(event.chat_id)
+        username = getattr(chat, "username", None)
+        private_label = source_names.get(event.chat_id) or source_label(
+            f"@{username}" if username else source_name)
 
         print("\n" + "=" * 60)
         print("НАЙДЕНО УПОМИНАНИЕ НАСЕЛЁННОГО ПУНКТА")
@@ -386,7 +394,13 @@ def main():
                         data = urllib.parse.urlencode(payload).encode()
                         req = urllib.request.Request(
                             "https://api.telegram.org/bot" + token + "/sendMessage", data=data)
-                        published_id = await asyncio.to_thread(send_channel_message, req)
+                        try:
+                            published_id = await asyncio.to_thread(send_channel_message, req)
+                        except Exception as exc:
+                            notices.send_failed(notice_key, private_label, exc)
+                            raise
+                        elapsed = (datetime.now(timezone.utc) - message_date).total_seconds() if message_date else None
+                        notices.send_ok(notice_key, elapsed)
                         conn.execute("""UPDATE delivered_alerts SET published_message_id=%s, reply_saved_at=NOW()
                             WHERE source_id=%s AND message_id=%s AND chat_id=%s""",
                             (published_id, event.chat_id, event.id, chat_id))
@@ -409,8 +423,9 @@ def main():
         except Exception as exc:
             code = getattr(exc, "code", None)
             reason = f"HTTP {code}" if code else type(exc).__name__
-            await asyncio.to_thread(report_error, "telegram",
-                f"❌ Монітор: помилка обробки допису ({reason}). Перевірте Railway.")
+            if not notices.pending((event.chat_id, event.id)):
+                await asyncio.to_thread(report_error, "telegram",
+                    f"❌ Монітор: помилка обробки допису ({reason}). Перевірте Railway.")
             raise
 
     print(f"Мониторинг запускается. Источников: {len(sources)}")
@@ -429,6 +444,7 @@ def main():
                 try:
                     entity = await client.get_entity(source)
                     messages = await client.get_messages(entity, limit=1)
+                    notices.source_ok(source, "read")
                     if messages:
                         sample = filter_message(messages[0].raw_text or "")
                         print(f"Source OK: {source}; latest_id={messages[0].id}; filter_match={sample['matched']}; places={sample['places']}", flush=True)
@@ -436,6 +452,7 @@ def main():
                         print(f"Source OK: {source}; no visible messages", flush=True)
                 except Exception as exc:
                     print(f"Source ERROR: {source}; {type(exc).__name__}: {exc}", flush=True)
+                    notices.source_failed(source, "read", exc)
 
         async def audit_recent_messages():
             for source in sources:
@@ -464,16 +481,23 @@ def main():
 
             channels = []
             for source in sources:
+                stage = "read"
                 try:
                     entity = await client.get_entity(source)
                     source_id = int(entity.id)
+                    label = source_label(f"@{entity.username}" if getattr(entity, "username", None) else source)
+                    source_names[utils.get_peer_id(entity)] = label
+                    stage = "database"
                     with psycopg.connect(db_url, autocommit=True) as conn:
                         row = conn.execute(
                             "SELECT last_id FROM channel_cursors WHERE source_id=%s",
                             (source_id,)
                         ).fetchone()
                         if row is None:
+                            stage = "read"
                             latest = await client.get_messages(entity, limit=1)
+                            notices.source_ok(source, "read")
+                            stage = "database"
                             baseline = latest[0].id if latest else 0
                             conn.execute(
                                 """INSERT INTO channel_cursors(source_id, last_id)
@@ -484,6 +508,7 @@ def main():
                     channels.append((source, entity, source_id))
                 except Exception as exc:
                     print(f"POLL SETUP ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
+                    notices.source_failed(source, stage, exc)
 
             # Heartbeat is written only after a full polling pass.
             # Subscriber service checks its freshness without contacting Telegram.
@@ -497,6 +522,7 @@ def main():
                 successful_sources = 0
                 has_backlog = False
                 for source, entity, source_id in channels:
+                    stage = "database"
                     try:
                         with psycopg.connect(db_url, autocommit=True) as conn:
                             row = conn.execute(
@@ -504,18 +530,24 @@ def main():
                                 (source_id,)
                             ).fetchone()
                             if row is None:
+                                notices.source_failed(source, stage, LookupError())
                                 continue
                             cursor = row[0]
+                        notices.source_ok(source, "database")
                         # Oldest first; do not skip messages when more than 100 arrive.
+                        stage = "read"
                         messages = await asyncio.wait_for(
                             client.get_messages(entity, limit=100, min_id=cursor, reverse=True),
                             timeout=30
                         )
+                        notices.source_ok(source, "read")
                         for msg in messages:
                             if msg.id <= cursor:
                                 continue
                             print(f"POLL RECOVER: {source} id={msg.id}", flush=True)
+                            stage = "process"
                             await handle_new_message(msg)
+                            stage = "database"
                             with psycopg.connect(db_url, autocommit=True) as conn:
                                 conn.execute(
                                     "UPDATE channel_cursors SET last_id=%s WHERE source_id=%s",
@@ -528,6 +560,8 @@ def main():
                             print(f"POLL BACKLOG: {source} batch=100", flush=True)
                     except Exception as exc:
                         print(f"POLL ERROR: {source}: {type(exc).__name__}: {exc}", flush=True)
+                        if stage in {"read", "database"}:
+                            notices.source_failed(source, stage, exc)
                 complete_pass = bool(channels) and successful_sources == len(sources)
                 try:
                     with psycopg.connect(db_url, autocommit=True) as conn:
@@ -541,8 +575,6 @@ def main():
                     print(f"FOLLOW-UP HEARTBEAT ERROR: {type(exc).__name__}", flush=True)
                 if successful_sources != len(sources):
                     print(f"POLL PARTIAL: checked={successful_sources}/{len(sources)}; heartbeat not updated", flush=True)
-                    await asyncio.to_thread(report_error, "poll",
-                        "⚠️ Монітор: не всі джерела пройшли перевірку. Перевірте Railway.")
                 # Do not mark a failed/partial pass healthy.
                 if channels and successful_sources == len(channels) and len(channels) == len(sources):
                     try:
@@ -562,6 +594,7 @@ def main():
         elif alarm_key:
             print("UkraineAlarm: для офіційних повідомлень потрібен доступний ALERT_CHANNEL.")
 
+        notice_task = client.loop.create_task(notices.run())
         client.loop.run_until_complete(check_sources())
         client.loop.create_task(poll_missed_messages())
         client.loop.create_task(asyncio.to_thread(notify_admin,
@@ -571,9 +604,12 @@ def main():
         try:
             client.run_until_disconnected()
         finally:
+            tasks = [notice_task]
             if alarm_key and channel_target:
-                official_task.cancel()
-                client.loop.run_until_complete(asyncio.gather(official_task, return_exceptions=True))
+                tasks.append(official_task)
+            for task in tasks:
+                task.cancel()
+            client.loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
 
 
 if __name__ == "__main__":
