@@ -21,6 +21,7 @@ from threat_classifier import classify_alert, WINDOW_SECONDS
 from admin_notifications import notify_admin
 from monitor_notices import MAX_POST_AGE_SECONDS, MonitorNotices, source_label
 from official_alerts import run_official_alerts
+from power_status import POWER_SETTING, is_power_source, run_power_status
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -46,7 +47,7 @@ def get_sources(config):
     seen = set()
     for source in sources:
         value = str(source).strip()
-        if value and value not in seen:
+        if value and value not in seen and not is_power_source(value):
             result.append(value)
             seen.add(value)
     return result
@@ -286,6 +287,8 @@ def main():
                 print(f"STALE SKIP: source={event.chat_id}, id={event.id}, age={int(age_seconds)}s", flush=True)
                 return
         chat = await event.get_chat()
+        if is_power_source(getattr(chat, "username", None)):
+            return
         result = filter_message(message_text)
         if not result["matched"]:
             record_filter_decision(event.chat_id, event.id, "no_place_match", message_text=message_text)
@@ -595,6 +598,25 @@ def main():
             print("UkraineAlarm: для офіційних повідомлень потрібен доступний ALERT_CHANNEL.")
 
         notice_task = client.loop.create_task(notices.run())
+        power_task = None
+        power_setting = os.environ.get(POWER_SETTING, "").strip()
+        if power_setting and channel_target and is_power_source(power_setting):
+            def publish_power(text):
+                payload = {
+                    "chat_id": channel_target,
+                    "text": text,
+                    "link_preview_options": json.dumps({"is_disabled": True}),
+                }
+                request = urllib.request.Request(
+                    "https://api.telegram.org/bot" + token + "/sendMessage",
+                    data=urllib.parse.urlencode(payload).encode("utf-8"),
+                )
+                return send_channel_message(request)
+
+            power_task = client.loop.create_task(run_power_status(
+                client, psycopg.connect, db_url, publish_power, notices))
+        elif power_setting:
+            print("POWER SOURCE DISABLED: invalid source or no publication channel", flush=True)
         client.loop.run_until_complete(check_sources())
         client.loop.create_task(poll_missed_messages())
         client.loop.create_task(asyncio.to_thread(notify_admin,
@@ -605,6 +627,8 @@ def main():
             client.run_until_disconnected()
         finally:
             tasks = [notice_task]
+            if power_task is not None:
+                tasks.append(power_task)
             if alarm_key and channel_target:
                 tasks.append(official_task)
             for task in tasks:
