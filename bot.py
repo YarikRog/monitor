@@ -605,6 +605,7 @@ def main():
                 payload = {
                     "chat_id": channel_target,
                     "text": text,
+                    "parse_mode": "HTML",
                     "link_preview_options": json.dumps({"is_disabled": True}),
                 }
                 request = urllib.request.Request(

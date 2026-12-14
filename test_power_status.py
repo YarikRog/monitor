@@ -23,7 +23,14 @@ class PowerStatusTests(unittest.TestCase):
                     "🟢 13:22 Світло зʼявилось", "13:22 Світло з’явилося"):
             output = status_text(raw, 42, self.now, self.now)
             self.assertIn(raw, output)
-            self.assertIn("https://t.me/svitlobot_obukhiv/42", output)
+            self.assertTrue(output.endswith(
+                '📢 <a href="https://t.me/svitlobot_obukhiv/42">СвітлоБот ⚡️ Обухів</a>'
+            ))
+            self.assertNotIn("Джерело:", output)
+
+    def test_status_body_is_escaped_for_telegram_html(self):
+        output = status_text("🔴 08:27 Світло зникло\nA & <B>", 42, self.now, self.now)
+        self.assertIn("A &amp; &lt;B&gt;", output)
 
     def test_schedule_stats_and_unrelated_text_are_ignored(self):
         for raw in ("графік сьогодні, 14.12.2026\n08:00 - 12:30",
