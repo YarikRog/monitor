@@ -36,7 +36,7 @@ def status_text(raw_text, message_id, posted_at, now=None):
     body = (raw_text or "").strip()
     if not body or not _HEADER.fullmatch(body.splitlines()[0].strip()):
         return None
-    return (f'💡 Обухів · СвітлоБот\n\n{escape(body[:3200], quote=False)}\n\n'
+    return (f'💡 Обухів · СвітлоБот • група 5.2\n\n{escape(body[:3200], quote=False)}\n\n'
             f'📢 <a href="https://t.me/{POWER_USERNAME}/{message_id}">СвітлоБот ⚡️ Обухів</a>')
 
 

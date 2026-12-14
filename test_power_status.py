@@ -22,6 +22,7 @@ class PowerStatusTests(unittest.TestCase):
                     "🟢 13:22 Світло з'явилося\n🕓 Його не було 4год 54хв",
                     "🟢 13:22 Світло зʼявилось", "13:22 Світло з’явилося"):
             output = status_text(raw, 42, self.now, self.now)
+            self.assertTrue(output.startswith("💡 Обухів · СвітлоБот • група 5.2\n\n"))
             self.assertIn(raw, output)
             self.assertTrue(output.endswith(
                 '📢 <a href="https://t.me/svitlobot_obukhiv/42">СвітлоБот ⚡️ Обухів</a>'
