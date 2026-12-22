@@ -92,20 +92,26 @@ def bare_place_repeat_key(message_text, places):
     return None
 
 
-def add_reply_parameters(conn, payload, event):
+def find_published_parent(conn, event, chat_id):
+    """Return the channel message ID of the replied-to post, if we published it."""
     reply = event.reply_to
     if not reply or not reply.reply_to_msg_id:
-        return
+        return None
     peer = getattr(reply, "reply_to_peer_id", None)
     source_id = utils.get_peer_id(peer) if peer is not None else event.chat_id
     parent = conn.execute("""SELECT published_message_id FROM delivered_alerts
         WHERE source_id=%s AND message_id=%s AND chat_id=%s
           AND published_message_id IS NOT NULL
           AND reply_saved_at > NOW() - INTERVAL '30 days'""",
-        (source_id, reply.reply_to_msg_id, payload["chat_id"])).fetchone()
-    if parent:
+        (source_id, reply.reply_to_msg_id, chat_id)).fetchone()
+    return parent[0] if parent else None
+
+
+def add_reply_parameters(conn, payload, event):
+    parent_id = find_published_parent(conn, event, payload["chat_id"])
+    if parent_id:
         payload["reply_parameters"] = json.dumps({
-            "message_id": parent[0],
+            "message_id": parent_id,
             "allow_sending_without_reply": True,
         })
 
@@ -290,13 +296,20 @@ def main():
         if is_power_source(getattr(chat, "username", None)):
             return
         result = filter_message(message_text)
-        if not result["matched"]:
+        # Replies to already published posts are forwarded even without a place name.
+        # A database error propagates, so polling retries the post later.
+        parent_id = None
+        if channel_target and event.reply_to:
+            with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+                parent_id = find_published_parent(conn, event, channel_target)
+        is_followup = parent_id is not None
+        if not result["matched"] and not is_followup:
             record_filter_decision(event.chat_id, event.id, "no_place_match", message_text=message_text)
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
             return
 
         record_filter_decision(event.chat_id, event.id, "matched", result["places"],
-                               "geographic", message_text=message_text)
+                               "geographic" if result["matched"] else "reply_followup", message_text=message_text)
 
         source_name = getattr(chat, "title", None) or getattr(chat, "username", None)
         source_name = source_name or str(event.chat_id)
@@ -330,11 +343,13 @@ def main():
             + "\n\n📢 " + source_label
         )
         # Unknown or changed situations are always delivered.
-        content_hash = duplicate_fingerprint(message_text)
+        # Every reply to a published post is forwarded: no text dedup, no cooldown.
+        content_hash = None if is_followup else duplicate_fingerprint(message_text)
         alert_type = classify_alert(message_text)
         cooldown_key = (
             result["places"][0] + "|" + alert_type
-            if alert_type == "place_ping" and len(result["places"]) == 1 else None
+            if not is_followup and alert_type == "place_ping" and len(result["places"]) == 1
+            else None
         )
         if not channel_target:
             return
