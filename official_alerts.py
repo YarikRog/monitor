@@ -113,18 +113,51 @@ def post_alert_message(token, channel, message):
         raise ValueError("unexpected Telegram response")
 
 
-def apply_status(conn, channel, active, publish, level=None, observed_at=None):
+def recovery_text(active, level):
+    if active:
+        icon = {"red": "🔴", "yellow": "🟡"}.get(level, "⚠️")
+        level_text = {"red": " (червоний рівень)", "yellow": " (жовтий рівень)"}.get(level, "")
+        return (f"{icon} Зв’язок з UkraineAlarm відновлено. "
+                f"Офіційний статус: повітряна тривога в Обухівській громаді триває{level_text}. "
+                "Дочекайтеся офіційного відбою.")
+    return ("✅ Зв’язок з UkraineAlarm відновлено. "
+            "За офіційними даними, повітряна тривога в Обухівській громаді наразі не діє.")
+
+
+def publish_recovery_once(conn, channel, active, level, publish, previous_delivery):
+    # An ambiguous recovery send must not be repeated on every poll.
+    conn.execute("UPDATE official_air_state SET delivery='recovery_uncertain' WHERE channel_id=%s", (channel,))
+    try:
+        publish(recovery_text(active, level))
+    except urllib.error.HTTPError as exc:
+        if 400 <= exc.code < 500:
+            conn.execute("UPDATE official_air_state SET delivery=%s WHERE channel_id=%s",
+                         (previous_delivery, channel))
+        raise
+    conn.execute("UPDATE official_air_state SET delivery='sent' WHERE channel_id=%s", (channel,))
+    print("UKRAINEALARM recovery status accepted by Telegram", flush=True)
+    return "recovered"
+
+
+def apply_status(conn, channel, active, publish, level=None, observed_at=None,
+                 recovery=False, publish_recovery=None):
     row = conn.execute("SELECT active, delivery, alert_level, started_at, duration_seconds FROM official_air_state WHERE channel_id=%s",
                        (channel,)).fetchone()
     if row is None and not active:
         conn.execute("INSERT INTO official_air_state (channel_id, active, delivery) VALUES (%s, FALSE, 'baseline')", (channel,))
-        return
+        if recovery and publish_recovery:
+            return publish_recovery_once(conn, channel, active, level, publish_recovery, "baseline")
+        return "unchanged"
     observed_at = observed_at or datetime.now(timezone.utc)
     if row and row[0] == active and row[2] == level and row[1] != "retry":
         if active and row[3] is None:
             conn.execute("UPDATE official_air_state SET started_at=%s WHERE channel_id=%s",
                          (observed_at, channel))
-        return
+        if row[1] == "recovery_uncertain" and not recovery:
+            return "unconfirmed"
+        if publish_recovery and (recovery or row[1] == "uncertain"):
+            return publish_recovery_once(conn, channel, active, level, publish_recovery, row[1])
+        return "unconfirmed" if row[1] == "uncertain" else "unchanged"
     started_at = None
     duration = None
     if active:
@@ -152,6 +185,7 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None):
         raise
     conn.execute("UPDATE official_air_state SET delivery='sent' WHERE channel_id=%s", (channel,))
     print("UKRAINEALARM official update accepted", flush=True)
+    return "sent"
 
 
 def maybe_publish_followup(conn, channel, active, level, observed_at, publish):
@@ -189,6 +223,8 @@ class OfficialMonitor:
         self.key, self.db_url, self.channel, self.token = key, db_url, channel, token
         self.scope = None
         self.initialized = False
+        self.last_delivery = "unchanged"
+        self.recovery_attempted = False
 
     def fetch(self, path):
         try:
@@ -196,8 +232,11 @@ class OfficialMonitor:
         except urllib.error.HTTPError as exc:
             print(f"UKRAINEALARM API {path}: HTTP {exc.code}", flush=True)
             raise
+        except Exception as exc:
+            print(f"UKRAINEALARM API {path} failed: {type(exc).__name__}", flush=True)
+            raise
 
-    def poll(self):
+    def poll(self, recovery=False):
         if self.scope is None:
             self.scope = resolve_scope(self.fetch("regions"))
             # One provider request per cycle, including initialization and retries.
@@ -216,22 +255,40 @@ class OfficialMonitor:
                     ADD COLUMN IF NOT EXISTS duration_seconds BIGINT,
                     ADD COLUMN IF NOT EXISTS followup_claimed BOOLEAN NOT NULL DEFAULT FALSE""")
             active, level = air_status(self.fetch("alerts"), self.scope)
-            self.deliver(conn, active, level, datetime.now(timezone.utc))
+            self.last_delivery = self.deliver(conn, active, level, datetime.now(timezone.utc),
+                                              recovery=recovery)
         if not self.initialized:
             print("UKRAINEALARM ready: official community, district and region checked", flush=True)
         self.initialized = True
         return True
 
-    def deliver(self, conn, active, level, observed_at):
+    def deliver(self, conn, active, level, observed_at, recovery=False):
         def publish(active, level, duration):
             post_status(self.token, self.channel, active, level, duration)
 
-        apply_status(conn, self.channel, active, publish, level, observed_at)
+        def recovery_publish(text):
+            self.recovery_attempted = True
+            try:
+                post_alert_message(self.token, self.channel, text)
+            except urllib.error.HTTPError as exc:
+                if 400 <= exc.code < 500:
+                    self.recovery_attempted = False
+                raise
+
+        try:
+            result = apply_status(conn, self.channel, active, publish, level, observed_at,
+                                  recovery=recovery, publish_recovery=recovery_publish)
+        except Exception as exc:
+            print(f"UKRAINEALARM publication stage failed: {type(exc).__name__}", flush=True)
+            raise
+        if recovery or result in {"recovered", "unconfirmed"}:
+            return result
         try:
             maybe_publish_followup(conn, self.channel, active, level, observed_at,
                                    lambda text: post_alert_message(self.token, self.channel, text))
         except Exception as exc:
             print(f"UKRAINEALARM follow-up failed: {type(exc).__name__}", flush=True)
+        return result
 
 
 async def run_official_alerts(key, db_url, channel, token):
@@ -241,15 +298,20 @@ async def run_official_alerts(key, db_url, channel, token):
     while True:
         delay = POLL_SECONDS
         try:
-            refreshed = await asyncio.to_thread(monitor.poll)
+            refreshed = await asyncio.to_thread(monitor.poll,
+                                                 recovery=bool(failures) and not monitor.recovery_attempted)
             if refreshed:
                 if failures:
                     print("UKRAINEALARM recovered: official status checked", flush=True)
                     if reported:
-                        await asyncio.to_thread(notify_admin,
-                            "✅ Монітор: перевірку офіційного статусу UkraineAlarm відновлено.")
+                        text = ("⚠️ Монітор: офіційний статус UkraineAlarm перевірено, "
+                                "але доставку повідомлення в канал не підтверджено."
+                                if monitor.last_delivery == "unconfirmed" else
+                                "✅ Монітор: перевірку офіційного статусу UkraineAlarm відновлено.")
+                        await asyncio.to_thread(notify_admin, text)
                 failures = 0
                 reported = False
+                monitor.recovery_attempted = False
         except Exception as exc:
             failures += 1
             code = getattr(exc, "code", None)
