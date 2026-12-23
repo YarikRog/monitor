@@ -50,16 +50,30 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.apply(recovery=True),"sent")
         self.p.assert_called_once()
         self.r.assert_not_called()
-    def test_no_alert_recovery_reports_status_not_new_allclear(self):
+    def test_no_alert_recovery_is_private_only(self):
         self.apply(False,None)
-        self.assertEqual(self.apply(False,None,True),"recovered")
+        self.assertEqual(self.apply(False,None,True),"unchanged")
         self.p.assert_not_called()
-        self.assertIn("наразі не діє",self.r.call_args.args[0])
-        self.assertNotIn("відбій",self.r.call_args.args[0])
+        self.r.assert_not_called()
+
+    def test_normal_allclear_on_recovery_still_sent(self):
+        self.apply(True,"red")
+        self.assertEqual(self.apply(False,None,True),"sent")
+        self.assertFalse(self.p.call_args.args[0])
+        self.r.assert_not_called()
+
+    def test_uncertain_allclear_not_replayed_as_recovery(self):
+        self.apply(True,"red")
+        self.p.side_effect=urllib.error.URLError("fixture")
+        with self.assertRaises(urllib.error.URLError):
+            self.apply(False,None)
+        self.assertEqual(self.apply(False,None,True),"unconfirmed")
+        self.r.assert_not_called()
+        self.assertEqual(self.state(),"uncertain")
     def test_initial_clear_after_api_failure(self):
-        self.assertEqual(self.apply(False,None,True),"recovered")
+        self.assertEqual(self.apply(False,None,True),"unchanged")
         self.p.assert_not_called()
-        self.r.assert_called_once()
+        self.r.assert_not_called()
     def test_ambiguous_recovery_not_replayed(self):
         self.apply()
         self.r.side_effect=urllib.error.URLError("fixture")

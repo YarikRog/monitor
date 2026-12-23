@@ -120,8 +120,7 @@ def recovery_text(active, level):
         return (f"{icon} Зв’язок з UkraineAlarm відновлено. "
                 f"Офіційний статус: повітряна тривога в Обухівській громаді триває{level_text}. "
                 "Дочекайтеся офіційного відбою.")
-    return ("✅ Зв’язок з UkraineAlarm відновлено. "
-            "За офіційними даними, повітряна тривога в Обухівській громаді наразі не діє.")
+    raise ValueError("recovery publication is only for active official alarms")
 
 
 def publish_recovery_once(conn, channel, active, level, publish, previous_delivery):
@@ -145,8 +144,6 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None,
                        (channel,)).fetchone()
     if row is None and not active:
         conn.execute("INSERT INTO official_air_state (channel_id, active, delivery) VALUES (%s, FALSE, 'baseline')", (channel,))
-        if recovery and publish_recovery:
-            return publish_recovery_once(conn, channel, active, level, publish_recovery, "baseline")
         return "unchanged"
     observed_at = observed_at or datetime.now(timezone.utc)
     if row and row[0] == active and row[2] == level and row[1] != "retry":
@@ -155,9 +152,9 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None,
                          (observed_at, channel))
         if row[1] == "recovery_uncertain" and not recovery:
             return "unconfirmed"
-        if publish_recovery and (recovery or row[1] == "uncertain"):
+        if active and publish_recovery and (recovery or row[1] == "uncertain"):
             return publish_recovery_once(conn, channel, active, level, publish_recovery, row[1])
-        return "unconfirmed" if row[1] == "uncertain" else "unchanged"
+        return "unconfirmed" if row[1] in {"uncertain", "recovery_uncertain"} else "unchanged"
     started_at = None
     duration = None
     if active:
