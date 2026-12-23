@@ -338,7 +338,8 @@ def main():
         if source_link:
             source_label = '<a href="' + html.escape(source_link, quote=True) + '">' + source_label + '</a>'
         alert = (
-            "🚨 <b>" + html.escape(place_title) + "</b>\n\n"
+            ("" if is_followup and not result["places"]
+             else "🚨 <b>" + html.escape(place_title) + "</b>\n\n")
             + html.escape(clean_text[:3200])
             + "\n\n📢 " + source_label
         )
