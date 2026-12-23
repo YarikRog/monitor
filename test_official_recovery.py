@@ -33,10 +33,22 @@ class RecoveryTests(unittest.TestCase):
         return self.conn.execute("SELECT delivery FROM official_air_state").fetchone()[0]
     def test_unchanged_active_recovery(self):
         self.apply()
-        self.assertEqual(self.apply(recovery=True),"recovered")
+        self.assertEqual(self.apply(recovery=True),"unchanged")
         self.assertEqual(self.apply(),"unchanged")
         self.p.assert_called_once()
-        self.r.assert_called_once_with(recovery_text(True,"red"))
+        self.r.assert_not_called()
+
+    def test_unchanged_yellow_restart_is_silent(self):
+        self.apply(True,"yellow")
+        self.assertEqual(self.apply(True,"yellow",True),"unchanged")
+        self.p.assert_called_once()
+        self.r.assert_not_called()
+
+    def test_level_transition_on_recovery_still_sent(self):
+        self.apply(True,"red")
+        self.assertEqual(self.apply(True,"yellow",True),"sent")
+        self.assertEqual(self.p.call_count,2)
+        self.r.assert_not_called()
     def test_lost_alert_resyncs_after_restart(self):
         self.p.side_effect=urllib.error.URLError("fixture")
         with self.assertRaises(urllib.error.URLError): self.apply()
@@ -75,20 +87,25 @@ class RecoveryTests(unittest.TestCase):
         self.p.assert_not_called()
         self.r.assert_not_called()
     def test_ambiguous_recovery_not_replayed(self):
-        self.apply()
+        self.p.side_effect=urllib.error.URLError("fixture")
+        with self.assertRaises(urllib.error.URLError): self.apply()
+        self.p.side_effect=None
         self.r.side_effect=urllib.error.URLError("fixture")
         with self.assertRaises(urllib.error.URLError): self.apply(recovery=True)
         self.assertEqual(self.state(),"recovery_uncertain")
         self.assertEqual(self.apply(),"unconfirmed")
+        self.assertEqual(self.apply(recovery=True),"unconfirmed")
         self.r.assert_called_once()
         self.r.side_effect=None
         self.assertEqual(self.apply(False,None),"sent")
         self.assertEqual(self.state(),"sent")
     def test_recovery_definite_rejection_preserves_retry(self):
-        self.apply()
+        self.p.side_effect=urllib.error.URLError("fixture")
+        with self.assertRaises(urllib.error.URLError): self.apply()
+        self.p.side_effect=None
         self.r.side_effect=urllib.error.HTTPError("fixture",429,"limited",{},None)
         with self.assertRaises(urllib.error.HTTPError): self.apply(recovery=True)
-        self.assertEqual(self.state(),"sent")
+        self.assertEqual(self.state(),"uncertain")
         self.r.side_effect=None
         self.assertEqual(self.apply(recovery=True),"recovered")
         self.assertEqual(self.state(),"sent")
@@ -99,7 +116,13 @@ class RecoveryTests(unittest.TestCase):
             m.deliver(self.conn,True,"yellow",self.t,recovery=True)
             m.deliver(self.conn,False,None,self.t,recovery=True)
         self.assertEqual([c.args[2] for c in post.call_args_list],[True,False])
-        status.assert_called_once_with("fixture",-100,recovery_text(True,"yellow"))
+        status.assert_not_called()
+
+    def test_unconfirmed_public_status_has_no_technical_recovery_text(self):
+        for level in ("red", "yellow"):
+            self.assertNotIn("відновлено", recovery_text(True,level))
+            self.assertNotIn("UkraineAlarm", recovery_text(True,level))
+            self.assertIn("Дочекайтеся офіційного відбою", recovery_text(True,level))
 
 
     def shift(self, active, level, minutes):
