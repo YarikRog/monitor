@@ -1,7 +1,7 @@
 import sys
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 sys.modules.setdefault("psycopg", types.ModuleType("psycopg"))
@@ -30,7 +30,7 @@ class FollowupTests(unittest.TestCase):
         )
         for level, color in (("yellow", "🟡"), ("red", "🔴")):
             with self.subTest(level=level):
-                self.conn.execute.return_value.fetchone.return_value = (123,)
+                self.conn.execute.return_value.fetchone.side_effect = [(None,), (123,)]
                 self.assertTrue(self.dispatch(True, level))
                 self.publish.assert_called_with(f"{color} {body}")
 
@@ -41,7 +41,7 @@ class FollowupTests(unittest.TestCase):
         self.publish.assert_not_called()
 
     def test_claim_declined_or_already_claimed_does_not_send_again(self):
-        self.conn.execute.return_value.fetchone.side_effect = [(123,), None, None]
+        self.conn.execute.return_value.fetchone.side_effect = [(None,), (123,), (None,), None, (None,), None]
         self.assertTrue(self.dispatch(True, "yellow"))
         self.assertFalse(self.dispatch(True, "yellow"))
         self.assertFalse(self.dispatch(True, "red"))
@@ -61,7 +61,7 @@ class FollowupTests(unittest.TestCase):
         self.conn.execute.return_value.fetchone.return_value = None
         alerts.apply_status(self.conn, 123, True, self.publish, "yellow", self.now)
         self.assertEqual(self.conn.execute.call_args_list[1].args[1],
-                         (123, True, "yellow", self.now, None))
+                         (123, True, "yellow", self.now, None, self.now + timedelta(minutes=10)))
         self.publish.assert_called_once_with(True, "yellow", None)
 
     def test_level_change_preserves_start(self):
@@ -70,7 +70,7 @@ class FollowupTests(unittest.TestCase):
             True, "sent", "yellow", start, None)
         alerts.apply_status(self.conn, 123, True, self.publish, "red", self.now)
         self.assertEqual(self.conn.execute.call_args_list[1].args[1],
-                         (123, True, "red", start, None))
+                         (123, True, "red", start, None, self.now + timedelta(minutes=10)))
         self.publish.assert_called_once_with(True, "red", None)
 
     def test_deliver_uses_current_official_state_before_followup(self):

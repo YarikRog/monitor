@@ -1,6 +1,6 @@
 """Publish civil air-alert status from UkraineAlarm to the configured public channel."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import urllib.error
 import urllib.parse
@@ -172,10 +172,23 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None,
         VALUES (%s,%s,'uncertain',%s,%s,%s)
         ON CONFLICT(channel_id) DO UPDATE SET active=EXCLUDED.active, delivery='uncertain',
         alert_level=EXCLUDED.alert_level, started_at=EXCLUDED.started_at,
-        followup_claimed=CASE WHEN official_air_state.active AND EXCLUDED.active
-                              THEN official_air_state.followup_claimed ELSE FALSE END,
+        followup_claimed=CASE
+            WHEN official_air_state.active AND EXCLUDED.active
+              AND official_air_state.alert_level IN ('red','yellow')
+              AND EXCLUDED.alert_level IN ('red','yellow')
+              AND official_air_state.alert_level <> EXCLUDED.alert_level THEN FALSE
+            WHEN official_air_state.active AND EXCLUDED.active
+              THEN official_air_state.followup_claimed ELSE FALSE END,
+        level_followup_at=CASE
+            WHEN official_air_state.active AND EXCLUDED.active
+              AND official_air_state.alert_level IN ('red','yellow')
+              AND EXCLUDED.alert_level IN ('red','yellow')
+              AND official_air_state.alert_level <> EXCLUDED.alert_level THEN %s
+            WHEN official_air_state.active AND EXCLUDED.active
+              AND official_air_state.alert_level=EXCLUDED.alert_level
+              THEN official_air_state.level_followup_at ELSE NULL END,
         duration_seconds=EXCLUDED.duration_seconds""",
-        (channel, active, level, started_at, duration))
+        (channel, active, level, started_at, duration, observed_at + timedelta(seconds=FOLLOWUP_DELAY_SECONDS)))
     try:
         publish(active, level, duration)
     except urllib.error.HTTPError as exc:
@@ -188,9 +201,48 @@ def apply_status(conn, channel, active, publish, level=None, observed_at=None,
     return "sent"
 
 
+def official_level_text(level):
+    color, label = {"red": ("🔴", "Червоний"), "yellow": ("🟡", "Жовтий")}[level]
+    return (f"{color} {label} рівень загрози зберігається в Обухівській громаді. "
+            "Повітряна тривога триває. Дочекайтеся офіційного відбою.")
+
+
+def maybe_publish_level_followup(conn, channel, active, level, observed_at, publish):
+    """One official-status confirmation per observed yellow/red level change."""
+    if not active or level not in {"red", "yellow"}:
+        return None
+    marker = conn.execute("""SELECT level_followup_at FROM official_air_state
+        WHERE channel_id=%s AND active AND alert_level=%s""", (channel, level)).fetchone()
+    if not marker or marker[0] is None:
+        return None
+    row = conn.execute("""UPDATE official_air_state SET followup_claimed=TRUE
+        WHERE channel_id=%s AND active AND alert_level=%s AND delivery='sent'
+          AND NOT followup_claimed AND level_followup_at<=%s
+        RETURNING channel_id""", (channel, level, observed_at)).fetchone()
+    if not row:
+        return False
+    # A just-confirmed recovery message with the same current official status
+    # fulfils the reminder rather than producing two adjacent messages.
+    if publish is None:
+        return True
+    try:
+        publish(official_level_text(level))
+    except urllib.error.HTTPError as exc:
+        if 400 <= exc.code < 500 and exc.code != 429:
+            print(f"UKRAINEALARM level follow-up rejected: HTTP {exc.code}", flush=True)
+        # Do not repeat an ambiguous send or retry in a tight loop.
+        # The official transition and polling remain independent.
+        raise
+    print("UKRAINEALARM level follow-up accepted by Telegram", flush=True)
+    return True
+
+
 def maybe_publish_followup(conn, channel, active, level, observed_at, publish):
     if not active or level not in {"red", "yellow"}:
         return False
+    level_result = maybe_publish_level_followup(conn, channel, active, level, observed_at, publish)
+    if level_result is not None:
+        return level_result
     # Use the same PostgreSQL state and advisory lock as official status delivery.
     # Claim before sending: an ambiguous Telegram result must not produce a duplicate.
     row = conn.execute("""UPDATE official_air_state AS state
@@ -253,7 +305,8 @@ class OfficialMonitor:
                 conn.execute("""ALTER TABLE official_air_state
                     ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
                     ADD COLUMN IF NOT EXISTS duration_seconds BIGINT,
-                    ADD COLUMN IF NOT EXISTS followup_claimed BOOLEAN NOT NULL DEFAULT FALSE""")
+                    ADD COLUMN IF NOT EXISTS followup_claimed BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS level_followup_at TIMESTAMPTZ""")
             active, level = air_status(self.fetch("alerts"), self.scope)
             self.last_delivery = self.deliver(conn, active, level, datetime.now(timezone.utc),
                                               recovery=recovery)
@@ -282,6 +335,11 @@ class OfficialMonitor:
             print(f"UKRAINEALARM publication stage failed: {type(exc).__name__}", flush=True)
             raise
         if recovery or result in {"recovered", "unconfirmed"}:
+            if result == "recovered":
+                try:
+                    maybe_publish_level_followup(conn, self.channel, active, level, observed_at, None)
+                except Exception as exc:
+                    print(f"UKRAINEALARM level follow-up accounting failed: {type(exc).__name__}", flush=True)
             return result
         try:
             maybe_publish_followup(conn, self.channel, active, level, observed_at,
