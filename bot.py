@@ -296,14 +296,14 @@ def main():
         if is_power_source(getattr(chat, "username", None)):
             return
         result = filter_message(message_text)
-        # Replies to already published posts are forwarded even without a place name.
+        # Replies are forwarded only when they name a listed place.
         # A database error propagates, so polling retries the post later.
         parent_id = None
         if channel_target and event.reply_to:
             with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
                 parent_id = find_published_parent(conn, event, channel_target)
         is_followup = parent_id is not None
-        if not result["matched"] and not is_followup:
+        if not result["matched"]:
             record_filter_decision(event.chat_id, event.id, "no_place_match", message_text=message_text)
             print(f"New message received: chat={event.chat_id}, id={event.id}; filter=no match", flush=True)
             return
