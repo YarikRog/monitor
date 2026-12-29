@@ -6,12 +6,12 @@ import re
 
 from telethon.errors import FloodWaitError
 
-from monitor_notices import MAX_POST_AGE_SECONDS
-
 POWER_USERNAME = "svitlobot_obukhiv"
 POWER_HANDLE = "@" + POWER_USERNAME
 POWER_SETTING = "POWER_STATUS_CHANNEL"
 POLL_SECONDS = 25
+# A late power status is still useful: its first line carries the event time.
+MAX_POWER_AGE_SECONDS = 6 * 60 * 60
 _HEADER = re.compile(
     r"(?:[🔴🟢]\ufe0f?\s*)?(?:[01]\d|2[0-3]):[0-5]\d\s+"
     r"Світло\s+(?:зникло|з['’ʼ‘`]?явилос[яь])\s*[.!]?",
@@ -31,7 +31,7 @@ def status_text(raw_text, message_id, posted_at, now=None):
     if posted_at is None or posted_at.tzinfo is None:
         return None
     age = ((now or datetime.now(timezone.utc)) - posted_at).total_seconds()
-    if not -60 <= age < MAX_POST_AGE_SECONDS:
+    if not -60 <= age < MAX_POWER_AGE_SECONDS:
         return None
     body = (raw_text or "").strip()
     if not body or not _HEADER.fullmatch(body.splitlines()[0].strip()):
@@ -67,18 +67,20 @@ class PowerCursor:
 async def relay_batch(messages, cursor, send, notices):
     for msg in sorted(messages, key=lambda msg: msg.id):
         text = status_text(msg.raw_text, msg.id, msg.date)
-        if not await asyncio.to_thread(cursor.claim, msg.id):
-            continue
         if not text:
+            await asyncio.to_thread(cursor.claim, msg.id)
             continue
         try:
             await asyncio.to_thread(send, text)
         except Exception as exc:
-            # Telegram may have accepted a send without replying. Do not resend blindly.
+            # The cursor stays put, so the next poll sends this post again.
+            # A rare duplicate is better than a missed power status.
             notices.send_failed((POWER_HANDLE, msg.id), POWER_HANDLE, exc)
             print(f"POWER STATUS SEND ERROR: id={msg.id} {type(exc).__name__}", flush=True)
+            break
         else:
             print(f"POWER STATUS SENT: id={msg.id}", flush=True)
+            await asyncio.to_thread(cursor.claim, msg.id)
 
 
 async def run_power_status(client, connect, db_url, send, notices):
