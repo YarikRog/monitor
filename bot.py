@@ -654,4 +654,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import error_alerts
+    error_alerts.install()
     main()
